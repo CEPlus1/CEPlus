@@ -1,0 +1,812 @@
+import { Leaf, MapPin, Plus, RotateCcw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { FormEvent, useState } from 'react';
+import {
+  CULINARY_TECHNIQUES,
+  CulinaryTechnique,
+  NUTRITIONAL_GROUPS,
+  NormativeDocumentRecord,
+  NormativeHygieneGuideline,
+  NutritionalGroup,
+  RegulatoryRule,
+  RulePeriod,
+  SourcingMetric,
+} from '../types';
+import { ReviewableNormativeRule } from '../utils/normativeAnalysis';
+import { NormativeDocumentImporter } from './NormativeDocumentImporter';
+
+interface RulesViewProps {
+  schoolName: string;
+  rules: RegulatoryRule[];
+  normativeDocuments: NormativeDocumentRecord[];
+  allowNormativePdfAI?: boolean;
+  onUpdateRule: (rule: RegulatoryRule) => void;
+  onAddRule: (rule: RegulatoryRule) => void;
+  onDeleteRule: (id: string) => void;
+  onResetDefaultRules: () => void;
+  onApplyNormativeDocument: (params: {
+    fileName: string;
+    programName: string;
+    summary: string;
+    reviewedRules: ReviewableNormativeRule[];
+    guidelines: NormativeHygieneGuideline[];
+  }) => void;
+}
+
+type NewRuleKindOption =
+  | 'group_frequency'
+  | 'technique_frequency'
+  | 'sourcing_percentage'
+  | 'hygiene_guideline';
+
+export function RulesView({
+  schoolName,
+  rules,
+  normativeDocuments,
+  allowNormativePdfAI = true,
+  onUpdateRule,
+  onAddRule,
+  onDeleteRule,
+  onResetDefaultRules,
+  onApplyNormativeDocument,
+}: RulesViewProps) {
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [newKind, setNewKind] = useState<NewRuleKindOption>('group_frequency');
+  const [newPeriod, setNewPeriod] = useState<RulePeriod>('semanal');
+  const [newGroup, setNewGroup] = useState<NutritionalGroup>('Verdura');
+  const [newTechnique, setNewTechnique] = useState<CulinaryTechnique>('Horno');
+  const [newSourcingMetric, setNewSourcingMetric] = useState<SourcingMetric>('local');
+  const [newMinPercent, setNewMinPercent] = useState('45');
+  const [newGuidelineNotes, setNewGuidelineNotes] = useState('');
+  const [newMin, setNewMin] = useState('1');
+  const [newMax, setNewMax] = useState('3');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const handleCreateRule = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) {
+      setFormError('Introduce un nombre descriptivo para la regla.');
+      return;
+    }
+
+    if (newKind === 'sourcing_percentage') {
+      const pct = Number(newMinPercent);
+      if (!Number.isFinite(pct) || pct < 1 || pct > 100) {
+        setFormError('El porcentaje mínimo debe estar entre 1 % y 100 %.');
+        return;
+      }
+      const metricLabel =
+        newSourcingMetric === 'organic'
+          ? 'producto ecológico'
+          : 'producto local / proximidad (Km 0)';
+      const created: RegulatoryRule = {
+        id: `rule-custom-${Date.now()}`,
+        name: newName.trim(),
+        description:
+          newDesc.trim() ||
+          `Mínimo del ${Math.round(pct)}% de compra en ${metricLabel}.`,
+        enabled: true,
+        period: newPeriod,
+        kind: 'sourcing_percentage',
+        sourcingMetric: newSourcingMetric,
+        minPercent: Math.round(pct),
+      };
+      onAddRule(created);
+      setNewName('');
+      setNewDesc('');
+      setFormError(null);
+      setIsAddOpen(false);
+      return;
+    }
+
+    if (newKind === 'hygiene_guideline') {
+      const notes = newGuidelineNotes.trim() || newDesc.trim();
+      if (!notes) {
+        setFormError('Describe la directriz higiénico-sanitaria o APPCC.');
+        return;
+      }
+      const created: RegulatoryRule = {
+        id: `rule-custom-${Date.now()}`,
+        name: newName.trim(),
+        description: newDesc.trim() || notes,
+        enabled: true,
+        period: newPeriod,
+        kind: 'hygiene_guideline',
+        guidelineNotes: notes,
+      };
+      onAddRule(created);
+      setNewName('');
+      setNewDesc('');
+      setNewGuidelineNotes('');
+      setFormError(null);
+      setIsAddOpen(false);
+      return;
+    }
+
+    const min = newMin !== '' ? Math.max(0, Number(newMin)) : undefined;
+    const max = newMax !== '' ? Math.max(0, Number(newMax)) : undefined;
+    if (min !== undefined && max !== undefined && min > max) {
+      setFormError('El mínimo no puede ser superior al máximo.');
+      return;
+    }
+
+    const created: RegulatoryRule = {
+      id: `rule-custom-${Date.now()}`,
+      name: newName.trim(),
+      description:
+        newDesc.trim() ||
+        `Regla personalizada (${newPeriod}) aplicada en el validador.`,
+      enabled: true,
+      period: newPeriod,
+      kind: newKind,
+      targetGroups: newKind === 'group_frequency' ? [newGroup] : undefined,
+      targetTechnique: newKind === 'technique_frequency' ? newTechnique : undefined,
+      min,
+      max,
+    };
+
+    onAddRule(created);
+    setNewName('');
+    setNewDesc('');
+    setFormError(null);
+    setIsAddOpen(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            Motor normativo — {schoolName}
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Configura las reglas higiénico-sanitarias, frecuencias nutricionales, objetivos de producto local/ecológico y techo presupuestario evaluados en tiempo real.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onResetDefaultRules}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            Restaurar normativa base
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFormError(null);
+              setIsAddOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Añadir regla
+          </button>
+        </div>
+      </div>
+
+      {/* Subida y Análisis Documental con IA + Historial de documentos aplicados */}
+      {allowNormativePdfAI ? (
+        <NormativeDocumentImporter
+          schoolName={schoolName}
+          existingRules={rules}
+          normativeDocuments={normativeDocuments}
+          onApplyNormativeDocument={onApplyNormativeDocument}
+        />
+      ) : (
+        <div
+          data-testid="normative-ai-disabled-notice"
+          className="rounded-lg border border-slate-200 bg-slate-50 px-5 py-4 text-xs text-slate-600"
+        >
+          El análisis automático de normativas PDF con IA está desactivado actualmente por el administrador de la plataforma. Puedes seguir editando o añadiendo reglas manualmente.
+        </div>
+      )}
+
+      {/* Lista de reglas editables */}
+      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white divide-y divide-slate-200">
+        {rules.map((rule) => {
+          const isRemovable =
+            rule.id.startsWith('rule-custom-') || rule.id.startsWith('rule-doc-');
+
+          return (
+            <div
+              key={rule.id}
+              data-testid={`rule-row-${rule.id}`}
+              className={`p-5 transition-colors ${
+                rule.enabled ? 'bg-white' : 'bg-slate-50/70'
+              }`}
+            >
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="pt-0.5">
+                    <input
+                      id={`toggle-${rule.id}`}
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={(e) =>
+                        onUpdateRule({ ...rule, enabled: e.target.checked })
+                      }
+                      aria-label={`Activar o desactivar regla ${rule.name}`}
+                      className="h-4 w-4 rounded border-slate-300 accent-emerald-800 cursor-pointer"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor={`toggle-${rule.id}`}
+                        className={`font-display text-sm font-semibold cursor-pointer ${
+                          rule.enabled ? 'text-slate-900' : 'text-slate-500 line-through'
+                        }`}
+                      >
+                        {rule.name}
+                      </label>
+                      {rule.kind === 'sourcing_percentage' && (
+                        <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900">
+                          {rule.sourcingMetric === 'organic' ? (
+                            <>
+                              <Leaf className="h-3 w-3" aria-hidden="true" />
+                              Ecológico
+                            </>
+                          ) : (
+                            <>
+                              <MapPin className="h-3 w-3" aria-hidden="true" />
+                              Km 0 / Local
+                            </>
+                          )}
+                        </span>
+                      )}
+                      {rule.kind === 'hygiene_guideline' && (
+                        <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                          APPCC / Higiene
+                        </span>
+                      )}
+                      {rule.sourceDocument && (
+                        <span className="text-[11px] font-medium text-emerald-800">
+                          · Origen: {rule.sourceDocument}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {rule.description}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                      <span className="font-medium text-slate-700">
+                        {rule.enabled ? 'Activa' : 'Desactivada'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>Ámbito {rule.period}</span>
+                      {rule.targetGroups && rule.targetGroups.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Grupos: {rule.targetGroups.join(', ')}</span>
+                        </>
+                      )}
+                      {rule.targetTechnique && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Técnica: {rule.targetTechnique}</span>
+                        </>
+                      )}
+                    </div>
+
+                    {rule.kind === 'hygiene_guideline' && (
+                      <div className="mt-2.5 max-w-2xl">
+                        <label
+                          htmlFor={`guideline-${rule.id}`}
+                          className="sr-only"
+                        >
+                          Detalle directriz higiénico-sanitaria
+                        </label>
+                        <input
+                          id={`guideline-${rule.id}`}
+                          type="text"
+                          disabled={!rule.enabled}
+                          value={rule.guidelineNotes ?? rule.description}
+                          onChange={(e) =>
+                            onUpdateRule({
+                              ...rule,
+                              guidelineNotes: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-md border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs text-slate-800 disabled:opacity-50 focus:border-emerald-800 focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Controles de parámetros editables */}
+                <div className="flex flex-wrap items-end gap-3 shrink-0 pl-7 lg:pl-0">
+                  <div>
+                    <label
+                      htmlFor={`period-${rule.id}`}
+                      className="block text-[11px] font-medium text-slate-500 mb-1"
+                    >
+                      Periodicidad
+                    </label>
+                    <select
+                      id={`period-${rule.id}`}
+                      value={rule.period}
+                      disabled={!rule.enabled}
+                      onChange={(e) =>
+                        onUpdateRule({
+                          ...rule,
+                          period: e.target.value as RulePeriod,
+                        })
+                      }
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                    >
+                      <option value="semanal">Semanal</option>
+                      <option value="mensual">Mensual</option>
+                    </select>
+                  </div>
+
+                  {rule.kind === 'sourcing_percentage' && (
+                    <>
+                      <div>
+                        <label
+                          htmlFor={`metric-${rule.id}`}
+                          className="block text-[11px] font-medium text-slate-500 mb-1"
+                        >
+                          Tipo de compra
+                        </label>
+                        <select
+                          id={`metric-${rule.id}`}
+                          value={rule.sourcingMetric ?? 'local'}
+                          disabled={!rule.enabled}
+                          onChange={(e) =>
+                            onUpdateRule({
+                              ...rule,
+                              sourcingMetric: e.target.value as SourcingMetric,
+                            })
+                          }
+                          className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                        >
+                          <option value="local">Local / Km 0</option>
+                          <option value="organic">Ecológico</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor={`pct-${rule.id}`}
+                          className="block text-[11px] font-medium text-slate-500 mb-1"
+                        >
+                          Mínimo (%)
+                        </label>
+                        <input
+                          id={`pct-${rule.id}`}
+                          type="number"
+                          min="1"
+                          max="100"
+                          disabled={!rule.enabled}
+                          value={rule.minPercent ?? 45}
+                          onChange={(e) =>
+                            onUpdateRule({
+                              ...rule,
+                              minPercent: Math.min(
+                                100,
+                                Math.max(1, Number(e.target.value) || 1)
+                              ),
+                            })
+                          }
+                          className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {rule.kind === 'max_average_cost' && (
+                    <div>
+                      <label
+                        htmlFor={`cost-${rule.id}`}
+                        className="block text-[11px] font-medium text-slate-500 mb-1"
+                      >
+                        Coste máx. (€/día)
+                      </label>
+                      <input
+                        id={`cost-${rule.id}`}
+                        type="number"
+                        step="0.05"
+                        min="0.50"
+                        max="15"
+                        disabled={!rule.enabled}
+                        value={rule.maxCostEuro ?? 2.5}
+                        onChange={(e) =>
+                          onUpdateRule({
+                            ...rule,
+                            maxCostEuro: Math.max(0.1, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {(rule.kind === 'group_frequency' ||
+                    rule.kind === 'fish_frequency' ||
+                    rule.kind === 'technique_frequency' ||
+                    rule.kind === 'dessert_group_frequency') && (
+                    <>
+                      <div>
+                        <label
+                          htmlFor={`min-${rule.id}`}
+                          className="block text-[11px] font-medium text-slate-500 mb-1"
+                        >
+                          Mínimo
+                        </label>
+                        <input
+                          id={`min-${rule.id}`}
+                          type="number"
+                          min="0"
+                          max={rule.period === 'mensual' ? 20 : 5}
+                          disabled={!rule.enabled}
+                          placeholder="—"
+                          value={rule.min ?? ''}
+                          onChange={(e) =>
+                            onUpdateRule({
+                              ...rule,
+                              min:
+                                e.target.value === ''
+                                  ? undefined
+                                  : Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-16 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`max-${rule.id}`}
+                          className="block text-[11px] font-medium text-slate-500 mb-1"
+                        >
+                          Máximo
+                        </label>
+                        <input
+                          id={`max-${rule.id}`}
+                          type="number"
+                          min="0"
+                          max={rule.period === 'mensual' ? 20 : 5}
+                          disabled={!rule.enabled}
+                          placeholder="—"
+                          value={rule.max ?? ''}
+                          onChange={(e) =>
+                            onUpdateRule({
+                              ...rule,
+                              max:
+                                e.target.value === ''
+                                  ? undefined
+                                  : Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-16 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {rule.kind === 'fish_frequency' && (
+                    <div>
+                      <label
+                        htmlFor={`sub-${rule.id}`}
+                        className="block text-[11px] font-medium text-slate-500 mb-1"
+                      >
+                        Mín. azul
+                      </label>
+                      <input
+                        id={`sub-${rule.id}`}
+                        type="number"
+                        min="0"
+                        max="5"
+                        disabled={!rule.enabled}
+                        value={rule.minSubGroupCount ?? 1}
+                        onChange={(e) =>
+                          onUpdateRule({
+                            ...rule,
+                            minSubGroupCount: Math.max(
+                              0,
+                              Number(e.target.value) || 0
+                            ),
+                          })
+                        }
+                        className="w-16 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900 disabled:opacity-50 focus:border-emerald-800 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {isRemovable && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRule(rule.id)}
+                      aria-label={`Eliminar regla '${rule.name}'`}
+                      className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Modal para añadir una regla personalizada */}
+      {isAddOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rule-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <h2
+                id="rule-modal-title"
+                className="font-display text-lg font-bold text-slate-900"
+              >
+                Nueva regla normativa
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsAddOpen(false)}
+                aria-label="Cerrar diálogo de nueva regla"
+                className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateRule} className="space-y-4 p-6">
+              {formError && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                >
+                  {formError}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="new-rule-name"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Nombre de la regla *
+                </label>
+                <input
+                  id="new-rule-name"
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Ej. Mínimo 45% de compra local (Ecocomedores)"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-rule-desc"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Descripción
+                </label>
+                <input
+                  id="new-rule-desc"
+                  type="text"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="Ej. Porcentaje mínimo exigido por el programa del centro"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="new-rule-kind"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Tipo de criterio
+                  </label>
+                  <select
+                    id="new-rule-kind"
+                    value={newKind}
+                    onChange={(e) =>
+                      setNewKind(e.target.value as NewRuleKindOption)
+                    }
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                  >
+                    <option value="group_frequency">Grupo nutricional</option>
+                    <option value="technique_frequency">Técnica culinaria</option>
+                    <option value="sourcing_percentage">
+                      Proximidad (Km 0) / Ecológico (%)
+                    </option>
+                    <option value="hygiene_guideline">
+                      Directriz APPCC / Higiene
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-rule-period"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Periodicidad
+                  </label>
+                  <select
+                    id="new-rule-period"
+                    value={newPeriod}
+                    onChange={(e) => setNewPeriod(e.target.value as RulePeriod)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                  >
+                    <option value="semanal">Semanal</option>
+                    <option value="mensual">Mensual</option>
+                  </select>
+                </div>
+              </div>
+
+              {newKind === 'sourcing_percentage' ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="new-rule-sourcing"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Criterio de origen
+                    </label>
+                    <select
+                      id="new-rule-sourcing"
+                      value={newSourcingMetric}
+                      onChange={(e) =>
+                        setNewSourcingMetric(e.target.value as SourcingMetric)
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                    >
+                      <option value="local">Producto Local / Proximidad (Km 0)</option>
+                      <option value="organic">Producto Ecológico</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-rule-min-pct"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Porcentaje mínimo (%)
+                    </label>
+                    <input
+                      id="new-rule-min-pct"
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={newMinPercent}
+                      onChange={(e) => setNewMinPercent(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+              ) : newKind === 'hygiene_guideline' ? (
+                <div>
+                  <label
+                    htmlFor="new-rule-guideline"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Directriz obligatoria (APPCC / sal / azúcar / técnica) *
+                  </label>
+                  <textarea
+                    id="new-rule-guideline"
+                    rows={3}
+                    value={newGuidelineNotes}
+                    onChange={(e) => setNewGuidelineNotes(e.target.value)}
+                    placeholder="Ej. Mantener platos calientes por encima de 65 °C y limitar sal yodada a < 2 g/ración."
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="new-rule-target"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      {newKind === 'group_frequency' ? 'Grupo' : 'Técnica'}
+                    </label>
+                    {newKind === 'group_frequency' ? (
+                      <select
+                        id="new-rule-target"
+                        value={newGroup}
+                        onChange={(e) =>
+                          setNewGroup(e.target.value as NutritionalGroup)
+                        }
+                        className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm text-slate-900"
+                      >
+                        {NUTRITIONAL_GROUPS.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <select
+                        id="new-rule-target"
+                        value={newTechnique}
+                        onChange={(e) =>
+                          setNewTechnique(e.target.value as CulinaryTechnique)
+                        }
+                        className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm text-slate-900"
+                      >
+                        {CULINARY_TECHNIQUES.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="new-rule-min"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Mínimo
+                    </label>
+                    <input
+                      id="new-rule-min"
+                      type="number"
+                      min="0"
+                      max="20"
+                      value={newMin}
+                      onChange={(e) => setNewMin(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="new-rule-max"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Máximo
+                    </label>
+                    <input
+                      id="new-rule-max"
+                      type="number"
+                      min="0"
+                      max="20"
+                      value={newMax}
+                      onChange={(e) => setNewMax(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setIsAddOpen(false)}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-md bg-emerald-900 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+                >
+                  Guardar regla
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

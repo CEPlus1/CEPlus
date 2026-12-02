@@ -1,0 +1,885 @@
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileUp,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  StopCircle,
+  X,
+} from 'lucide-react';
+import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import {
+  ALLERGENS,
+  CourseType,
+  CulinaryTechnique,
+  GeneratedIngredientProposal,
+  GeneratedRecipeDraft,
+  Ingredient,
+  NutritionalGroup,
+  Recipe,
+} from '../types';
+import {
+  calculateNetRealPrice,
+  formatEuro,
+} from '../utils/calculations';
+import {
+  MAX_BATCH_DISHES,
+  buildRecipeImportCommit,
+  matchGeneratedIngredient,
+  parseDishNamesInput,
+} from '../utils/recipeImportUtils';
+import {
+  GeminiServiceError,
+  generateRecipeSheet,
+} from '../services/geminiService';
+
+interface BulkRecipeImportModalProps {
+  existingIngredients: Ingredient[];
+  onClose: () => void;
+  onCommitImport: (params: {
+    newIngredients: Ingredient[];
+    newRecipes: Recipe[];
+    createdIngredientNames: string[];
+    matchedIngredientCount: number;
+  }) => void;
+}
+
+const SAMPLE_DISHES_TEXT = [
+  'Lentejas estofadas con verduras',
+  'Merluza al horno con patata panadera',
+  'Arroz a la cubana con tomate natural',
+].join('\n');
+
+type ModalStep = 'input' | 'processing' | 'review';
+
+function computeDraftCosts(
+  draft: GeneratedRecipeDraft,
+  existingIngredients: Ingredient[]
+): { infantil: number; primaria1: number; primaria2: number; allergens: string[] } {
+  let infantil = 0;
+  let primaria1 = 0;
+  let primaria2 = 0;
+  const allergenSet = new Set<string>();
+
+  for (const prop of draft.ingredients) {
+    const matched = matchGeneratedIngredient(prop, existingIngredients);
+    const price = matched ? matched.pricePerUnit : prop.estimatedPricePerUnit;
+    const waste = matched ? matched.wastePercent : prop.wastePercent;
+    const netPrice = calculateNetRealPrice(price, waste);
+    infantil += (prop.grams.infantil / 1000) * netPrice;
+    primaria1 += (prop.grams.primaria1 / 1000) * netPrice;
+    primaria2 += (prop.grams.primaria2 / 1000) * netPrice;
+
+    const ingAllergens = matched ? matched.allergens : prop.allergens;
+    for (const a of ingAllergens) allergenSet.add(a);
+  }
+
+  return {
+    infantil,
+    primaria1,
+    primaria2,
+    allergens: Array.from(allergenSet),
+  };
+}
+
+export function BulkRecipeImportModal({
+  existingIngredients,
+  onClose,
+  onCommitImport,
+}: BulkRecipeImportModalProps) {
+  const [step, setStep] = useState<ModalStep>('input');
+  const [rawInput, setRawInput] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
+
+  const [queueDishes, setQueueDishes] = useState<string[]>([]);
+  const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [currentDishLabel, setCurrentDishLabel] = useState<string>('');
+  const [drafts, setDrafts] = useState<GeneratedRecipeDraft[]>([]);
+  const [expandedDraftIds, setExpandedDraftIds] = useState<Record<string, boolean>>({});
+  const [retryingTempId, setRetryingTempId] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const cancelledRef = useRef<boolean>(false);
+
+  const parsedDishes = useMemo(() => parseDishNamesInput(rawInput), [rawInput]);
+
+  const allergenLabelMap = useMemo(
+    () => new Map(ALLERGENS.map((a) => [a.id, a.label])),
+    []
+  );
+
+  const catalogPayload = useMemo(
+    () =>
+      existingIngredients.map((i) => ({
+        id: i.id,
+        name: i.name,
+        unit: i.unit,
+        nutritionalGroup: i.nutritionalGroup,
+      })),
+    [existingIngredients]
+  );
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setInputError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.txt') && !lower.endsWith('.csv')) {
+      setInputError('Solo se admiten archivos de texto (.txt) o CSV (.csv).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 1024 * 1024) {
+      setInputError('El archivo de lista supera 1 MB. Sube un archivo más ligero.');
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      if (!content.trim()) {
+        setInputError('El archivo seleccionado está vacío.');
+        return;
+      }
+      setRawInput((prev) => (prev.trim() ? `${prev.trim()}\n${content.trim()}` : content.trim()));
+      setUploadedFileName(file.name);
+    };
+    reader.onerror = () => {
+      setInputError('No se pudo leer el archivo seleccionado.');
+    };
+    reader.readAsText(file, 'UTF-8');
+    e.target.value = '';
+  };
+
+  const requestSingleDish = async (
+    dishName: string,
+    index: number,
+    signal?: AbortSignal
+  ): Promise<GeneratedRecipeDraft> => {
+    const tempId = `draft-rec-${Date.now()}-${index}`;
+    try {
+      const generated = await generateRecipeSheet({
+        dishName,
+        existingIngredients: catalogPayload,
+        signal,
+      });
+
+      const rawIngredients: GeneratedIngredientProposal[] = Array.isArray(
+        generated.ingredients
+      )
+        ? generated.ingredients
+        : [];
+
+      // Resolver coincidencias exactas contra la BD actual de ingredientes
+      const enrichedIngredients = rawIngredients.map((item) => {
+        const matched = matchGeneratedIngredient(item, existingIngredients);
+        return {
+          ...item,
+          matchedIngredientId: matched?.id,
+        };
+      });
+
+      return {
+        tempId,
+        sourceDishName: dishName,
+        name: generated.name || dishName,
+        course: (generated.course as CourseType) || 'Primero',
+        mainGroup: (generated.mainGroup as NutritionalGroup) || 'Verdura',
+        technique: (generated.technique as CulinaryTechnique) || 'Guiso',
+        steps: generated.steps,
+        appccNotes: generated.appccNotes,
+        ingredients: enrichedIngredients,
+        selected: enrichedIngredients.length > 0,
+      };
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      if (err instanceof GeminiServiceError) {
+        return {
+          tempId,
+          sourceDishName: dishName,
+          name: dishName,
+          course: 'Primero',
+          mainGroup: 'Verdura',
+          technique: 'Guiso',
+          steps: '',
+          appccNotes: '',
+          ingredients: [],
+          selected: false,
+          error: err.userMessage,
+          technicalDetail: err.technicalDetail,
+        };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        tempId,
+        sourceDishName: dishName,
+        name: dishName,
+        course: 'Primero',
+        mainGroup: 'Verdura',
+        technique: 'Guiso',
+        steps: '',
+        appccNotes: '',
+        ingredients: [],
+        selected: false,
+        error: 'Error de conexión al generar esta ficha técnica con IA.',
+        technicalDetail: msg,
+      };
+    }
+  };
+
+  const handleStartAnalysis = async () => {
+    setInputError(null);
+    if (parsedDishes.length === 0) {
+      setInputError('Pega al menos un nombre de plato o sube un archivo .txt / .csv.');
+      return;
+    }
+
+    cancelledRef.current = false;
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setQueueDishes(parsedDishes);
+    setDrafts([]);
+    setCurrentIndex(0);
+    setCurrentDishLabel(parsedDishes[0]);
+    setStep('processing');
+
+    const accumulated: GeneratedRecipeDraft[] = [];
+
+    for (let i = 0; i < parsedDishes.length; i++) {
+      if (cancelledRef.current) break;
+      setCurrentIndex(i);
+      setCurrentDishLabel(parsedDishes[i]);
+
+      try {
+        const draft = await requestSingleDish(parsedDishes[i], i, controller.signal);
+        accumulated.push(draft);
+        setDrafts([...accumulated]);
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          break;
+        }
+      }
+    }
+
+    abortRef.current = null;
+    if (accumulated.length > 0) {
+      setExpandedDraftIds({ [accumulated[0].tempId]: true });
+      setStep('review');
+    } else {
+      setStep('input');
+    }
+  };
+
+  const handleStopProcessing = () => {
+    cancelledRef.current = true;
+    abortRef.current?.abort();
+  };
+
+  const handleRetryDraft = async (draft: GeneratedRecipeDraft) => {
+    setRetryingTempId(draft.tempId);
+    const regenerated = await requestSingleDish(draft.sourceDishName, Date.now());
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.tempId === draft.tempId ? { ...regenerated, tempId: draft.tempId } : d
+      )
+    );
+    setRetryingTempId(null);
+  };
+
+  const toggleDraftSelection = (tempId: string) => {
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.tempId === tempId && !d.error ? { ...d, selected: !d.selected } : d
+      )
+    );
+  };
+
+  const toggleExpandDraft = (tempId: string) => {
+    setExpandedDraftIds((prev) => ({ ...prev, [tempId]: !prev[tempId] }));
+  };
+
+  const previewCommit = useMemo(
+    () => buildRecipeImportCommit(drafts, existingIngredients, 1),
+    [drafts, existingIngredients]
+  );
+
+  const selectedCount = drafts.filter((d) => d.selected && !d.error).length;
+  const errorCount = drafts.filter((d) => Boolean(d.error)).length;
+
+  const handleSaveSelected = () => {
+    const commit = buildRecipeImportCommit(drafts, existingIngredients, Date.now());
+    if (commit.newRecipes.length === 0) return;
+    onCommitImport(commit);
+    onClose();
+  };
+
+  const progressPercent =
+    queueDishes.length > 0
+      ? Math.min(100, Math.round((drafts.length / queueDishes.length) * 100))
+      : 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="bulk-import-title"
+    >
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+        {/* Cabecera */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="h-5 w-5 text-emerald-800 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <h2
+                id="bulk-import-title"
+                className="font-display text-lg font-bold text-slate-900 truncate"
+              >
+                Importar lista de platos con IA
+              </h2>
+              <p className="text-xs text-slate-500">
+                Generación automática de fichas técnicas, gramajes por edad, escandallo y notas APPCC.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              handleStopProcessing();
+              onClose();
+            }}
+            aria-label="Cerrar importador de platos con IA"
+            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Contenido desplazable */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {step === 'input' && (
+            <div className="space-y-5">
+              {inputError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
+                  <span>{inputError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label
+                  htmlFor="bulk-dish-textarea"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  Lista de platos (uno por línea, máx. {MAX_BATCH_DISHES} platos por lote)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRawInput(SAMPLE_DISHES_TEXT);
+                      setInputError(null);
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    Cargar ejemplo (3 platos)
+                  </button>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap">
+                    <FileUp className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
+                    Subir archivo .txt / .csv
+                    <input
+                      type="file"
+                      accept=".txt,.csv,text/plain,text/csv"
+                      onChange={handleFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <textarea
+                id="bulk-dish-textarea"
+                rows={8}
+                value={rawInput}
+                onChange={(e) => {
+                  setRawInput(e.target.value);
+                  setInputError(null);
+                }}
+                placeholder={
+                  'Lentejas estofadas con verduras\nMerluza al horno con patata panadera\nArroz a la cubana\nPollo asado con ensalada de temporada'
+                }
+                className="w-full rounded-md border border-slate-300 bg-white px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                <div>
+                  <strong className="font-mono tabular-nums text-slate-900">
+                    {parsedDishes.length}
+                  </strong>{' '}
+                  {parsedDishes.length === 1 ? 'plato detectado' : 'platos detectados'}
+                  {uploadedFileName && (
+                    <>
+                      <span className="mx-2 text-slate-300">·</span>
+                      <span>Archivo cargado: {uploadedFileName}</span>
+                    </>
+                  )}
+                </div>
+                <div className="text-slate-500">
+                  Cruce automático con tus{' '}
+                  <strong className="font-mono text-slate-800">
+                    {existingIngredients.length}
+                  </strong>{' '}
+                  ingredientes · Los nuevos se crearán como «Precio estimado»
+                </div>
+              </div>
+
+              <div className="rounded-md border border-slate-200 bg-white p-4 text-xs text-slate-600 space-y-1.5">
+                <div className="font-semibold text-slate-800">
+                  ¿Qué generará la IA para cada plato?
+                </div>
+                <p>
+                  Clasificación automática (Primero, Segundo o Postre, técnica culinaria y grupo nutricional), escandallo con gramajes netos para Infantil (3–5), Primaria 1 (6–9) y Primaria 2 (10–12), pasos de cocina colectiva y notas APPCC. Antes de guardar podrás revisar y seleccionar qué platos añadir al recetario.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {step === 'processing' && (
+            <div className="space-y-6 py-4">
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Loader2
+                      className="h-5 w-5 animate-spin text-emerald-800 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900">
+                        Analizando plato {Math.min(currentIndex + 1, queueDishes.length)} de{' '}
+                        {queueDishes.length}…
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-600 truncate">
+                        Procesando «{currentDishLabel}» con IA (escandallo, gramajes y APPCC)
+                      </div>
+                    </div>
+                  </div>
+                  <div className="font-mono text-sm font-semibold tabular-nums text-emerald-900 shrink-0">
+                    {progressPercent}%
+                  </div>
+                </div>
+
+                <div
+                  className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-emerald-100"
+                  role="progressbar"
+                  aria-valuenow={progressPercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="h-full bg-emerald-800 transition-all duration-300"
+                    style={{ width: `${Math.max(6, progressPercent)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
+                {queueDishes.map((dish, idx) => {
+                  const done = drafts[idx];
+                  const isActive = idx === currentIndex && !done;
+                  return (
+                    <div
+                      key={`${dish}-${idx}`}
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {done ? (
+                          done.error ? (
+                            <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+                          ) : (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                          )
+                        ) : isActive ? (
+                          <Loader2 className="h-4 w-4 animate-spin text-emerald-800 shrink-0" />
+                        ) : (
+                          <span className="h-2 w-2 rounded-full bg-slate-300 mx-1 shrink-0" />
+                        )}
+                        <span
+                          className={`truncate ${
+                            isActive
+                              ? 'font-semibold text-slate-900'
+                              : done
+                                ? 'text-slate-700'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {dish}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-500 shrink-0">
+                        {done
+                          ? done.error
+                            ? 'Error'
+                            : `${done.course} · ${done.ingredients.length} ing.`
+                          : isActive
+                            ? 'Generando…'
+                            : 'En cola'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {step === 'review' && (
+            <div className="space-y-5">
+              {/* Resumen de revisión previa */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <div className="text-[11px] text-slate-500">Fichas seleccionadas</div>
+                  <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-900">
+                    {selectedCount} / {drafts.length}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <div className="text-[11px] text-slate-500">Ingredientes de tu BD</div>
+                  <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-slate-900">
+                    {previewCommit.matchedIngredientCount}
+                  </div>
+                </div>
+                <div className="rounded-md border border-amber-200 bg-amber-50/60 px-3.5 py-2.5">
+                  <div className="text-[11px] text-amber-900">Nuevos (Precio estimado)</div>
+                  <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-950">
+                    {previewCommit.newIngredients.length}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <div className="text-[11px] text-slate-500">Incidencias</div>
+                  <div
+                    className={`mt-0.5 font-mono text-lg font-semibold tabular-nums ${
+                      errorCount > 0 ? 'text-red-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {errorCount}
+                  </div>
+                </div>
+              </div>
+
+              {previewCommit.newIngredients.length > 0 && (
+                <div className="rounded-md border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-950">
+                  <strong>Ingredientes nuevos con precio estimado:</strong>{' '}
+                  {previewCommit.createdIngredientNames.join(', ')}. Se añadirán automáticamente a tu base de datos etiquetados como <strong>«Precio estimado»</strong> para que puedas ajustar su proveedor y tarifa real cuando quieras.
+                </div>
+              )}
+
+              {/* Lista de fichas generadas para revisión */}
+              <div className="space-y-3">
+                {drafts.map((draft) => {
+                  const isExpanded = Boolean(expandedDraftIds[draft.tempId]);
+
+                  if (draft.error) {
+                    return (
+                      <div
+                        key={draft.tempId}
+                        role="alert"
+                        className="rounded-lg border border-red-200 bg-red-50 p-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-red-900">
+                                {draft.sourceDishName}
+                              </div>
+                              <p className="mt-0.5 text-xs text-red-800">{draft.error}</p>
+                              {draft.technicalDetail && (
+                                <p className="mt-1 font-mono text-[11px] text-red-700 break-words">
+                                  Detalle técnico: {draft.technicalDetail}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={retryingTempId === draft.tempId}
+                            onClick={() => handleRetryDraft(draft)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-red-800 hover:bg-red-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${
+                                retryingTempId === draft.tempId ? 'animate-spin' : ''
+                              }`}
+                            />
+                            Reintentar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const stats = computeDraftCosts(draft, existingIngredients);
+                  const newCountInDish = draft.ingredients.filter(
+                    (i) => !matchGeneratedIngredient(i, existingIngredients)
+                  ).length;
+
+                  return (
+                    <div
+                      key={draft.tempId}
+                      data-testid={`bulk-draft-card-${draft.tempId}`}
+                      className={`rounded-lg border transition-colors ${
+                        draft.selected
+                          ? 'border-emerald-300 bg-white'
+                          : 'border-slate-200 bg-slate-50/70 opacity-75'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3 p-4">
+                        <label className="flex items-start gap-3 cursor-pointer min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={draft.selected}
+                            onChange={() => toggleDraftSelection(draft.tempId)}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 accent-emerald-800"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-display text-sm font-bold text-slate-900">
+                              {draft.name}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                              <span className="font-semibold text-emerald-900">
+                                {draft.course}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{draft.mainGroup}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{draft.technique}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{draft.ingredients.length} ingredientes</span>
+                              {newCountInDish > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-medium text-amber-800">
+                                    {newCountInDish} nuevo{newCountInDish === 1 ? '' : 's'} (Precio estimado)
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <div className="mt-1.5 text-xs text-slate-500">
+                              Alérgenos:{' '}
+                              {stats.allergens.length === 0 ? (
+                                <span className="text-emerald-800 font-medium">Ninguno</span>
+                              ) : (
+                                <span className="text-amber-900 font-medium">
+                                  {stats.allergens
+                                    .map((a) => allergenLabelMap.get(a as never) ?? a)
+                                    .join(', ')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+
+                        <div className="flex items-center gap-4 shrink-0">
+                          <div className="text-right">
+                            <div className="font-mono text-xs font-semibold tabular-nums text-emerald-900">
+                              {formatEuro(stats.primaria1)}{' '}
+                              <span className="font-sans font-normal text-slate-400">Prim. 1</span>
+                            </div>
+                            <div className="font-mono text-[11px] tabular-nums text-slate-500">
+                              Inf. {formatEuro(stats.infantil)} · P2 {formatEuro(stats.primaria2)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandDraft(draft.tempId)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            {isExpanded ? (
+                              <>
+                                Ocultar
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                Revisar detalle
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-slate-200 bg-slate-50/40 p-4 space-y-4">
+                          <div className="overflow-x-auto">
+                            <table className="w-full border-collapse text-left text-xs">
+                              <thead>
+                                <tr className="border-b border-slate-200 text-slate-500">
+                                  <th className="py-1.5 pr-3 font-semibold">Ingrediente</th>
+                                  <th className="px-2 py-1.5 font-semibold">Origen BD</th>
+                                  <th className="px-2 py-1.5 text-right font-semibold">Infantil</th>
+                                  <th className="px-2 py-1.5 text-right font-semibold">Prim. 1</th>
+                                  <th className="px-2 py-1.5 text-right font-semibold">Prim. 2</th>
+                                  <th className="py-1.5 pl-2 text-right font-semibold">Tarifa</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {draft.ingredients.map((item, idx) => {
+                                  const matched = matchGeneratedIngredient(
+                                    item,
+                                    existingIngredients
+                                  );
+                                  return (
+                                    <tr key={`${item.name}-${idx}`}>
+                                      <td className="py-2 pr-3 font-medium text-slate-800">
+                                        {matched ? matched.name : item.name}
+                                      </td>
+                                      <td className="px-2 py-2">
+                                        {matched ? (
+                                          <span className="text-emerald-800 font-medium">
+                                            Existente en BD
+                                          </span>
+                                        ) : (
+                                          <span className="text-amber-800 font-medium">
+                                            Nuevo · Precio estimado
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-600">
+                                        {item.grams.infantil} g
+                                      </td>
+                                      <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-900 font-medium">
+                                        {item.grams.primaria1} g
+                                      </td>
+                                      <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-600">
+                                        {item.grams.primaria2} g
+                                      </td>
+                                      <td className="py-2 pl-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                        {matched
+                                          ? `${formatEuro(matched.pricePerUnit)}/${matched.unit}`
+                                          : `~${formatEuro(item.estimatedPricePerUnit)}/${item.unit}`}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
+                            <div>
+                              <div className="font-semibold text-slate-700 mb-1">
+                                Elaboración paso a paso
+                              </div>
+                              <p className="whitespace-pre-line text-slate-600 leading-relaxed">
+                                {draft.steps}
+                              </p>
+                            </div>
+                            <div>
+                              <div className="font-semibold text-slate-700 mb-1">
+                                Control APPCC y temperaturas críticas
+                              </div>
+                              <p className="whitespace-pre-line text-slate-600 leading-relaxed">
+                                {draft.appccNotes}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Pie del modal */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+          {step === 'input' && (
+            <>
+              <span className="text-xs text-slate-500">
+                Procesamiento ordenado plato a plato para garantizar respuestas fiables.
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={parsedDishes.length === 0}
+                  onClick={handleStartAnalysis}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  Analizar y generar fichas ({parsedDishes.length})
+                </button>
+              </div>
+            </>
+          )}
+
+          {step === 'processing' && (
+            <>
+              <span className="text-xs text-slate-500">
+                Puedes detener el lote en cualquier momento y conservar los platos ya generados.
+              </span>
+              <button
+                type="button"
+                onClick={handleStopProcessing}
+                className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
+              >
+                <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Detener análisis
+              </button>
+            </>
+          )}
+
+          {step === 'review' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setStep('input')}
+                className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                Volver a la lista
+              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedCount === 0}
+                  onClick={handleSaveSelected}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Guardar {selectedCount} {selectedCount === 1 ? 'ficha' : 'fichas'} en el recetario
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

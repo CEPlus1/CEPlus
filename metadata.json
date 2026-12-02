@@ -1,0 +1,6 @@
+{
+  "name": "ComedorPro — Gestión de Menús Escolares",
+  "description": "Plataforma integral para la gestión de menús escolares, escandallos, control de costes, validación higiénico-sanitaria y pedidos a proveedores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
