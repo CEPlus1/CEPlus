@@ -9,6 +9,7 @@ import {
   WeekMenu,
 } from '../types';
 import { addDays, formatDateKey, getMondayOfWeek } from '../utils/calendarDates';
+import { createDefaultSchoolCalendarConfig } from '../utils/spanishSchoolCalendar';
 
 export const INITIAL_INGREDIENTS: Ingredient[] = [
   {
@@ -806,12 +807,13 @@ export function createInitialState(referenceDate: Date = new Date()): AppStateDa
         usesCustomCatalog: false,
         menusByDate: createSampleMenusForCurrentWeek(referenceDate),
         holidaysByDate: {},
+        calendarConfig: createDefaultSchoolCalendarConfig(),
         rules: structuredClone(INITIAL_RULES),
         normativeDocuments: [],
         schoolYearWorkingDays: 175,
         employees: [
           {
-            id: 'emp-demo-1',
+            id: '11111111-1111-4111-8111-111111111101',
             fullName: 'Carlos Ruiz Navarro',
             dni: '48291034K',
             phone: '612 345 890',
@@ -830,7 +832,7 @@ export function createInitialState(referenceDate: Date = new Date()): AppStateDa
             ],
           },
           {
-            id: 'emp-demo-2',
+            id: '11111111-1111-4111-8111-111111111102',
             fullName: 'Lucía Fernández Ortega',
             dni: '51904412M',
             phone: '644 820 115',
@@ -850,7 +852,7 @@ export function createInitialState(referenceDate: Date = new Date()): AppStateDa
             ],
           },
           {
-            id: 'emp-demo-3',
+            id: '11111111-1111-4111-8111-111111111103',
             fullName: 'Javier Morales Peña',
             dni: '72819305P',
             phone: '678 519 402',

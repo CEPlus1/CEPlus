@@ -1,5 +1,6 @@
 import {
   ALLERGENS,
+  AllergenId,
   DAYS_OF_WEEK,
   DayOfWeek,
   HolidayEntry,
@@ -8,6 +9,10 @@ import {
   School,
   WeekMenu,
 } from '../types';
+import {
+  renderDishAllergenIconsHtml,
+  renderHeaderAllergenLegendHtml,
+} from './allergenIcons';
 import { CalendarWeekInfo } from './calendarDates';
 import { getRecipeAllergens } from './calculations';
 import {
@@ -22,7 +27,32 @@ import {
   getPrimaryMonthOfWeek,
   sanitizeAiFoodBannerSvg,
 } from './menuVisuals';
+import {
+  COURSE_CARTOON_ILLUSTRATIONS_SVG,
+  HERO_MASCOTS,
+  buildHeroMascotBannerHtml,
+} from './menuCharacters';
+import {
+  DEFAULT_MENU_FORMAT_ID,
+  MENU_FORMAT_OPTIONS,
+  MenuFormatId,
+  MenuFormatOption,
+  getMenuFormatOption,
+  getMenuFormatTemplateHtml,
+} from './menuFormatTemplates';
+import { getHolidayDisplayMeta } from './spanishSchoolCalendar';
 import { escapeHtml } from './technicalSheetTemplate';
+
+export {
+  COURSE_CARTOON_ILLUSTRATIONS_SVG,
+  DEFAULT_MENU_FORMAT_ID,
+  HERO_MASCOTS,
+  MENU_FORMAT_OPTIONS,
+  buildHeroMascotBannerHtml,
+  getMenuFormatOption,
+  getMenuFormatTemplateHtml,
+};
+export type { MenuFormatId, MenuFormatOption };
 
 export interface MenuTemplatePlaceholderInfo {
   token: string;
@@ -92,411 +122,39 @@ export const MENU_TEMPLATE_PLACEHOLDERS: MenuTemplatePlaceholderInfo[] = [
     description: 'Bloque estructurado de platos o columna FESTIVO (lunes_contenido … viernes_contenido)',
   },
   {
+    token: '{{leyenda_alergenos_visual}}',
+    label: 'Leyenda visual alérgenos (14 SVG)',
+    description: 'Cuadrícula compacta con los 14 pictogramas circulares oficiales en SVG',
+  },
+  {
+    token: '{{filas_menu_semanal}}',
+    label: 'Filas Primero/Segundo/Postre',
+    description: 'Filas con columna izquierda de tiempos, platos, iconos de alérgenos y festivos',
+  },
+  {
     token: '{{leyenda_alergenos}}',
-    label: 'Leyenda alérgenos',
-    description: 'Leyenda compacta de los 14 alérgenos UE 1169/2011',
+    label: 'Leyenda alérgenos (texto)',
+    description: 'Resumen en texto de los 14 alérgenos UE 1169/2011 (para plantillas heredadas)',
   },
   {
     token: '{{notas_pie}}',
     label: 'Notas al pie',
-    description: 'Nota legal de alérgenos y adaptaciones dietéticas',
+    description: 'Nota breve de aceite de oliva virgen extra y dietas adaptadas',
   },
 ];
 
 export const A4_LANDSCAPE_WIDTH_PX = 1123;
 export const A4_LANDSCAPE_HEIGHT_PX = 794;
 
-const FALLBACK_CEPLUS_LOGO_HTML = `<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 40 40" role="img" aria-label="CEPlus"><rect width="40" height="40" rx="8" fill="#0F2942"/><circle cx="19" cy="21" r="10.5" fill="none" stroke="#FFFFFF" stroke-width="2"/><path d="M13 24.5C13 17.5 19.5 14 25.5 14C25.5 21.5 20.5 26 14 25.5Z" fill="#10B981"/><path d="M29.5 8.5V15.5M26 12H33" stroke="#10B981" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+const FALLBACK_CEPLUS_LOGO_HTML = `<svg xmlns="http://www.w3.org/2000/svg" width="54" height="54" viewBox="0 0 40 40" role="img" aria-label="CEPlus"><rect width="40" height="40" rx="8" fill="#0F2942"/><circle cx="19" cy="21" r="10.5" fill="none" stroke="#FFFFFF" stroke-width="2"/><path d="M13 24.5C13 17.5 19.5 14 25.5 14C25.5 21.5 20.5 26 14 25.5Z" fill="#10B981"/><path d="M29.5 8.5V15.5M26 12H33" stroke="#10B981" stroke-width="2.4" stroke-linecap="round"/></svg>`;
 
 /**
- * Plantilla visual, alegre y limpia por defecto para familias, optimizada para caber SIEMPRE
- * en una sola hoja A4 horizontal (297mm × 210mm / 1123×794px) con 5 columnas iguales (20%),
- * cabecera limpia (solo logotipo + nombre del colegio), ilustraciones coloridas de alimentos
- * y mini-calendario mensual con la semana planificada y festivos resaltados.
+ * Plantilla visual por defecto (Formato 1 — Multicolor Escolar), optimizada para caber SIEMPRE
+ * en una sola hoja A4 horizontal (297mm × 210mm / 1123×794px).
  */
-export const DEFAULT_MENU_TEMPLATE_HTML = `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8" />
-<title>Menú Semanal — {{nombre_colegio}} — {{rango_fechas}}</title>
-<style>
-  @page {
-    size: A4 landscape;
-    margin: 0;
-  }
-  * {
-    box-sizing: border-box;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: 1123px;
-    height: 794px;
-    overflow: hidden;
-    background: #ffffff;
-    font-family: "Segoe UI", Arial, Helvetica, sans-serif;
-    color: #0f172a;
-  }
-  .menu-page {
-    width: 1123px;
-    height: 794px;
-    padding: 18px 24px 16px 24px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    background: #ffffff;
-  }
-  .menu-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 11px 16px;
-    background: linear-gradient(135deg, #f0fdf4 0%, #fffbeb 54%, #eff6ff 100%);
-    border: 1.5px solid #bbf7d0;
-    border-bottom: 4px solid #10b981;
-    border-radius: 14px;
-    flex-shrink: 0;
-  }
-  .brand-wrap {
-    display: flex;
-    align-items: center;
-    gap: 13px;
-    min-width: 0;
-    flex: 1 1 320px;
-  }
-  .logo-box {
-    width: 62px;
-    height: 62px;
-    background: #ffffff;
-    border: 1.5px solid #d1fae5;
-    border-radius: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 5px;
-    flex-shrink: 0;
-    box-shadow: 0 2px 6px rgba(15, 41, 66, 0.06);
-  }
-  .logo-box img, .logo-box svg {
-    max-width: 52px;
-    max-height: 52px;
-    object-fit: contain;
-    display: block;
-  }
-  .brand-text {
-    min-width: 0;
-  }
-  .menu-kicker {
-    display: inline-block;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #047857;
-    margin-bottom: 3px;
-  }
-  .school-title {
-    font-size: 22px;
-    font-weight: 800;
-    margin: 0;
-    line-height: 1.15;
-    color: #0f2942;
-    word-wrap: break-word;
-  }
-  .season-subtitle {
-    margin-top: 4px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: #475569;
-  }
-  .food-banner-slot {
-    flex: 0 0 auto;
-    width: 330px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .calendar-slot {
-    flex: 0 0 auto;
-  }
-  .menu-grid-wrap {
-    flex: 1;
-    min-height: 0;
-    margin: 11px 0 9px 0;
-    display: flex;
-    flex-direction: column;
-  }
-  table.ceplus-menu-table {
-    width: 100%;
-    height: 100%;
-    table-layout: fixed;
-    border-collapse: separate;
-    border-spacing: 0;
-    border: 1.5px solid #cbd5e1;
-    border-radius: 12px;
-    overflow: hidden;
-  }
-  table.ceplus-menu-table col {
-    width: 20%;
-  }
-  table.ceplus-menu-table thead th {
-    width: 20%;
-    border-right: 1px solid #cbd5e1;
-    border-bottom: 1.5px solid #cbd5e1;
-    padding: 8px 6px 7px 6px;
-    text-align: center;
-    vertical-align: middle;
-  }
-  table.ceplus-menu-table thead th:last-child {
-    border-right: 0;
-  }
-  table.ceplus-menu-table thead th.day-th-lunes {
-    background: #ecfdf5;
-    border-top: 4px solid #10b981;
-  }
-  table.ceplus-menu-table thead th.day-th-martes {
-    background: #fffbeb;
-    border-top: 4px solid #f59e0b;
-  }
-  table.ceplus-menu-table thead th.day-th-miercoles {
-    background: #eff6ff;
-    border-top: 4px solid #0ea5e9;
-  }
-  table.ceplus-menu-table thead th.day-th-jueves {
-    background: #fff1f2;
-    border-top: 4px solid #f43f5e;
-  }
-  table.ceplus-menu-table thead th.day-th-viernes {
-    background: #f0fdfa;
-    border-top: 4px solid #14b8a6;
-  }
-  .day-name {
-    display: block;
-    font-size: 13.5px;
-    font-weight: 800;
-    color: #0f2942;
-    letter-spacing: 0.03em;
-  }
-  .day-date {
-    display: block;
-    font-size: 11px;
-    font-weight: 600;
-    color: #475569;
-    margin-top: 1px;
-  }
-  table.ceplus-menu-table tbody td {
-    width: 20%;
-    border-right: 1px solid #e2e8f0;
-    padding: 11px 10px 9px 10px;
-    vertical-align: top;
-    background: #ffffff;
-  }
-  table.ceplus-menu-table tbody td:last-child {
-    border-right: 0;
-  }
-  table.ceplus-menu-table tbody td.ceplus-holiday-cell {
-    background: #fffbeb;
-    vertical-align: middle;
-    text-align: center;
-  }
-  table.ceplus-menu-table tbody td.ceplus-holiday-no-lectivo {
-    background: #f1f5f9;
-  }
-  .course-block {
-    margin-bottom: 12px;
-    padding-bottom: 9px;
-    border-bottom: 1px dashed #e2e8f0;
-  }
-  .course-block:last-of-type {
-    margin-bottom: 9px;
-    padding-bottom: 7px;
-  }
-  .course-label {
-    display: block;
-    font-size: 9.5px;
-    line-height: 15px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: #065f46;
-    margin-bottom: 4px;
-  }
-  .course-label svg {
-    display: inline-block;
-    vertical-align: -2px;
-  }
-  .course-label span {
-    vertical-align: middle;
-  }
-  .course-label.course-primero { color: #c2410c; }
-  .course-label.course-segundo { color: #0369a1; }
-  .course-label.course-postre { color: #b91c1c; }
-  .course-dish {
-    font-size: 12.5px;
-    font-weight: 600;
-    line-height: 1.32;
-    color: #0f172a;
-    word-wrap: break-word;
-  }
-  .course-dish.empty {
-    color: #94a3b8;
-    font-weight: 400;
-    font-style: italic;
-  }
-  .day-allergens {
-    margin-top: 6px;
-    padding: 5px 7px;
-    border-radius: 6px;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    font-size: 9.5px;
-    line-height: 1.32;
-    color: #334155;
-  }
-  .day-allergens-label {
-    font-weight: 700;
-    color: #0f2942;
-  }
-  .ceplus-holiday-box {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 24px 10px;
-    border-radius: 10px;
-    border: 1.5px dashed #d97706;
-    background: #fef3c7;
-    color: #92400e;
-  }
-  .ceplus-holiday-no-lectivo .ceplus-holiday-box {
-    border-color: #64748b;
-    background: #e2e8f0;
-    color: #334155;
-  }
-  .ceplus-holiday-title {
-    font-size: 16px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  .ceplus-holiday-reason {
-    margin-top: 8px;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.35;
-  }
-  .ceplus-holiday-sub {
-    margin-top: 6px;
-    font-size: 10.5px;
-    opacity: 0.85;
-  }
-  .menu-footer {
-    border-top: 1.5px solid #e2e8f0;
-    padding-top: 7px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    flex-shrink: 0;
-  }
-  .footer-text-col {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-  .allergen-legend {
-    font-size: 9px;
-    line-height: 1.35;
-    color: #334155;
-  }
-  .allergen-legend strong {
-    color: #0f2942;
-  }
-  .footer-notes-row {
-    font-size: 9px;
-    color: #64748b;
-  }
-  .footer-accent-col {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-  .footer-brand-tag {
-    font-size: 9.5px;
-    font-weight: 700;
-    color: #0f766e;
-    white-space: nowrap;
-  }
-</style>
-</head>
-<body>
-  <div id="ceplus-a4-sheet" class="menu-page">
-    <header class="menu-header">
-      <div class="brand-wrap">
-        <div class="logo-box">{{logo_colegio}}</div>
-        <div class="brand-text">
-          <div class="menu-kicker">Menú Semanal · Comedor Escolar</div>
-          <h1 class="school-title">{{nombre_colegio}}</h1>
-          <div class="season-subtitle">Alimentación equilibrada · Temporada de {{temporada_menu}}</div>
-        </div>
-      </div>
-      <div class="food-banner-slot">
-        {{ilustracion_alimentos}}
-      </div>
-      <div class="calendar-slot">
-        {{mini_calendario}}
-      </div>
-    </header>
-
-    <main class="menu-grid-wrap">
-      <table class="ceplus-menu-table">
-        <colgroup>
-          <col style="width:20%" />
-          <col style="width:20%" />
-          <col style="width:20%" />
-          <col style="width:20%" />
-          <col style="width:20%" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th class="day-th-lunes"><span class="day-name">LUNES</span><span class="day-date">{{lunes_fecha}}</span></th>
-            <th class="day-th-martes"><span class="day-name">MARTES</span><span class="day-date">{{martes_fecha}}</span></th>
-            <th class="day-th-miercoles"><span class="day-name">MIÉRCOLES</span><span class="day-date">{{miercoles_fecha}}</span></th>
-            <th class="day-th-jueves"><span class="day-name">JUEVES</span><span class="day-date">{{jueves_fecha}}</span></th>
-            <th class="day-th-viernes"><span class="day-name">VIERNES</span><span class="day-date">{{viernes_fecha}}</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td class="{{lunes_clase}}" data-day="lunes">{{lunes_contenido}}</td>
-            <td class="{{martes_clase}}" data-day="martes">{{martes_contenido}}</td>
-            <td class="{{miercoles_clase}}" data-day="miercoles">{{miercoles_contenido}}</td>
-            <td class="{{jueves_clase}}" data-day="jueves">{{jueves_contenido}}</td>
-            <td class="{{viernes_clase}}" data-day="viernes">{{viernes_contenido}}</td>
-          </tr>
-        </tbody>
-      </table>
-    </main>
-
-    <footer class="menu-footer">
-      <div class="footer-text-col">
-        <div class="allergen-legend"><strong>Alérgenos (UE 1169/2011):</strong> {{leyenda_alergenos}}</div>
-        <div class="footer-notes-row">{{notas_pie}}</div>
-      </div>
-      <div class="footer-accent-col">
-        {{adorno_pie}}
-        <span class="footer-brand-tag">Menú saludable · CEPlus</span>
-      </div>
-    </footer>
-  </div>
-</body>
-</html>`;
+export const DEFAULT_MENU_TEMPLATE_HTML = getMenuFormatTemplateHtml(
+  DEFAULT_MENU_FORMAT_ID
+);
 
 function dayInfoToDate(
   dayInfo: CalendarWeekInfo['days'][number] | undefined
@@ -579,7 +237,7 @@ function buildSafeSchoolLogoHtml(school: School): string {
       school.logoDataUrl.trim()
     )
   ) {
-    return `<img src="${school.logoDataUrl.trim()}" alt="Logotipo de ${escapeHtml(school.name)}" style="max-height:48px;max-width:110px;object-fit:contain;display:block;" />`;
+    return `<img src="${school.logoDataUrl.trim()}" alt="Logotipo de ${escapeHtml(school.name)}" style="max-height:54px;max-width:220px;width:auto;height:auto;object-fit:contain;display:block;" />`;
   }
   return FALLBACK_CEPLUS_LOGO_HTML;
 }
@@ -609,12 +267,12 @@ function buildDayAllergensSummary(
 }
 
 function buildHolidayBlockHtml(holiday: HolidayEntry): string {
-  const title = holiday.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO';
+  const meta = getHolidayDisplayMeta(holiday);
   const reasonHtml = holiday.reason?.trim()
     ? `<div class="ceplus-holiday-reason">${escapeHtml(holiday.reason.trim())}</div>`
     : '';
   return `<div class="ceplus-holiday-box" data-holiday="${holiday.type}">
-    <div class="ceplus-holiday-title">${title}</div>
+    <div class="ceplus-holiday-title">${escapeHtml(meta.badgeLabel)}</div>
     ${reasonHtml}
     <div class="ceplus-holiday-sub">Sin servicio de comedor</div>
   </div>`;
@@ -625,7 +283,7 @@ function buildDayContentHtml(params: {
   segundo?: Recipe;
   postre?: Recipe;
   holiday?: HolidayEntry;
-  allergensText: string;
+  ingredientsMap: Map<string, Ingredient>;
 }): string {
   if (params.holiday) {
     return buildHolidayBlockHtml(params.holiday);
@@ -635,21 +293,152 @@ function buildDayContentHtml(params: {
     return `<div style="padding:24px 8px;text-align:center;color:#94a3b8;font-size:12px;font-style:italic;">Sin menú asignado para este día</div>`;
   }
 
-  return `<div class="course-block">
-      <div class="course-label course-primero">${COURSE_MINI_ICONS_SVG.primero}<span>Primero</span></div>
-      <div class="course-dish${params.primero ? '' : ' empty'}">${escapeHtml(params.primero?.name ?? 'Sin asignar')}</div>
-    </div>
-    <div class="course-block">
-      <div class="course-label course-segundo">${COURSE_MINI_ICONS_SVG.segundo}<span>Segundo</span></div>
-      <div class="course-dish${params.segundo ? '' : ' empty'}">${escapeHtml(params.segundo?.name ?? 'Sin asignar')}</div>
-    </div>
-    <div class="course-block">
-      <div class="course-label course-postre">${COURSE_MINI_ICONS_SVG.postre}<span>Postre</span></div>
-      <div class="course-dish${params.postre ? '' : ' empty'}">${escapeHtml(params.postre?.name ?? 'Sin asignar')}</div>
-    </div>
-    <div class="day-allergens">
-      <span class="day-allergens-label">Alérgenos:</span> ${escapeHtml(params.allergensText)}
+  const renderCourseSnippet = (
+    courseClass: string,
+    iconSvg: string,
+    label: string,
+    recipe?: Recipe
+  ) => {
+    const allergens = recipe ? getRecipeAllergens(recipe, params.ingredientsMap) : [];
+    const iconsHtml = renderDishAllergenIconsHtml(allergens, 18);
+    return `<div class="course-block">
+      <div class="course-label ${courseClass}">${iconSvg}<span>${label}</span></div>
+      <div class="course-dish${recipe ? '' : ' empty'}">${escapeHtml(recipe?.name ?? 'Sin asignar')}</div>
+      ${iconsHtml}
     </div>`;
+  };
+
+  return (
+    renderCourseSnippet('course-primero', COURSE_MINI_ICONS_SVG.primero, 'Primero', params.primero) +
+    renderCourseSnippet('course-segundo', COURSE_MINI_ICONS_SVG.segundo, 'Segundo', params.segundo) +
+    renderCourseSnippet('course-postre', COURSE_MINI_ICONS_SVG.postre, 'Postre', params.postre)
+  );
+}
+
+interface DayComputedData {
+  dayKey: DayOfWeek;
+  dayLabel: string;
+  shortDate: string;
+  holiday?: HolidayEntry;
+  primero?: Recipe;
+  segundo?: Recipe;
+  postre?: Recipe;
+  primeroAllergens: AllergenId[];
+  segundoAllergens: AllergenId[];
+  postreAllergens: AllergenId[];
+}
+
+function buildWeeklyMenuTableRowsHtml(daysData: DayComputedData[]): string {
+  const courseRows: Array<{
+    key: 'primero' | 'segundo' | 'postre';
+    label: string;
+    iconSvg: string;
+    rowIndex: number;
+  }> = [
+    { key: 'primero', label: 'Primero', iconSvg: COURSE_CARTOON_ILLUSTRATIONS_SVG.primero, rowIndex: 0 },
+    { key: 'segundo', label: 'Segundo', iconSvg: COURSE_CARTOON_ILLUSTRATIONS_SVG.segundo, rowIndex: 1 },
+    { key: 'postre', label: 'Postre', iconSvg: COURSE_CARTOON_ILLUSTRATIONS_SVG.postre, rowIndex: 2 },
+  ];
+
+  return courseRows
+    .map((course) => {
+      const cellsHtml = daysData
+        .map((day) => {
+          if (day.holiday) {
+            if (course.rowIndex > 0) {
+              // Ocupado por rowspan="3" desde la fila de Primero
+              return '';
+            }
+            const holidayClass = getHolidayDisplayMeta(day.holiday).exportCellClass;
+            return `<td rowspan="3" class="${holidayClass}" data-day="${day.dayKey}">${buildHolidayBlockHtml(day.holiday)}</td>`;
+          }
+
+          const recipe =
+            course.key === 'primero'
+              ? day.primero
+              : course.key === 'segundo'
+                ? day.segundo
+                : day.postre;
+          const allergens =
+            course.key === 'primero'
+              ? day.primeroAllergens
+              : course.key === 'segundo'
+                ? day.segundoAllergens
+                : day.postreAllergens;
+
+          const dishTitleHtml = `<div class="dish-title-wrap"><div class="dish-title${recipe ? '' : ' empty'}">${escapeHtml(recipe?.name ?? 'Sin asignar')}</div></div>`;
+          const allergenIconsHtml = renderDishAllergenIconsHtml(allergens, 19);
+
+          return `<td class="dish-cell ceplus-school-day" data-day="${day.dayKey}" data-course="${course.key}"><div class="dish-cell-inner">${dishTitleHtml}${allergenIconsHtml}</div></td>`;
+        })
+        .join('');
+
+      return `<tr class="course-row-${course.key}">
+        <th scope="row" class="course-col-cell course-col-${course.key}">
+          <div class="course-pill-card">
+            <span class="course-pill-icon">${course.iconSvg}</span>
+            <span class="course-pill-name">${course.label}</span>
+          </div>
+        </th>
+        ${cellsHtml}
+      </tr>`;
+    })
+    .join('\n');
+}
+
+function buildWeeklyMenuCardsHtml(daysData: DayComputedData[]): string {
+  return daysData
+    .map((day) => {
+      const headerHtml = `<div class="day-card-header">
+        <span class="day-card-name">${escapeHtml(day.dayLabel)}</span>
+        <span class="day-card-date">${escapeHtml(day.shortDate)}</span>
+      </div>`;
+
+      if (day.holiday) {
+        const holidayModifier =
+          day.holiday.type === 'festivo_nacional'
+            ? ' day-card-holiday-nacional'
+            : day.holiday.type === 'vacaciones'
+              ? ' day-card-holiday-vacaciones'
+              : day.holiday.type === 'no_lectivo'
+                ? ' day-card-holiday-no-lectivo'
+                : ' day-card-holiday-festivo';
+        return `<article class="day-card day-card-${day.dayKey}${holidayModifier}" data-day="${day.dayKey}">
+          ${headerHtml}
+          <div class="day-card-holiday-wrap">${buildHolidayBlockHtml(day.holiday)}</div>
+        </article>`;
+      }
+
+      const renderSlot = (
+        key: 'primero' | 'segundo' | 'postre',
+        label: string,
+        iconSvg: string,
+        recipe: Recipe | undefined,
+        allergens: AllergenId[]
+      ) => {
+        const dishTitleHtml = `<div class="dish-title-wrap"><div class="dish-title${recipe ? '' : ' empty'}">${escapeHtml(recipe?.name ?? 'Sin asignar')}</div></div>`;
+        const iconsHtml = renderDishAllergenIconsHtml(allergens, 19);
+        return `<div class="card-course-slot card-course-${key}" data-course="${key}">
+          <div class="card-course-label">${iconSvg}<span>${label}</span></div>
+          <div class="dish-cell-inner">
+            ${dishTitleHtml}
+            ${iconsHtml}
+          </div>
+        </div>`;
+      };
+
+      const bodyHtml = `<div class="day-card-body">
+        ${renderSlot('primero', 'Primero', COURSE_CARTOON_ILLUSTRATIONS_SVG.primero, day.primero, day.primeroAllergens)}
+        ${renderSlot('segundo', 'Segundo', COURSE_CARTOON_ILLUSTRATIONS_SVG.segundo, day.segundo, day.segundoAllergens)}
+        ${renderSlot('postre', 'Postre', COURSE_CARTOON_ILLUSTRATIONS_SVG.postre, day.postre, day.postreAllergens)}
+      </div>`;
+
+      return `<article class="day-card day-card-${day.dayKey}" data-day="${day.dayKey}">
+        ${headerHtml}
+        ${bodyHtml}
+      </article>`;
+    })
+    .join('\n');
 }
 
 /**
@@ -668,15 +457,90 @@ const ENFORCED_LANDSCAPE_AND_HOLIDAY_CSS = `
     print-color-adjust: exact !important;
   }
   table { table-layout: fixed; }
+  /* Alineación uniforme de celdas/bloques de plato en los 4 formatos (vista previa, PDF y JPG) */
+  /* height: 1px en <td> permite que .dish-cell-inner { height: 100% } ocupe toda la fila manteniendo las 3 filas iguales (33.333%) incluso con festivos rowspan="3" */
+  table.ceplus-menu-table tbody td.dish-cell {
+    height: 1px;
+  }
+  .dish-cell-inner {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    text-align: center;
+  }
+  .dish-title-wrap {
+    flex: 1 1 auto;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  .dish-title-wrap .dish-title {
+    width: 100%;
+    text-align: center;
+  }
+  .dish-cell-inner .dish-allergens-row {
+    margin-top: auto;
+    padding-top: 6px;
+    padding-bottom: 2px;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
   .ceplus-holiday-cell {
     background-color: #fffbeb !important;
     color: #92400e !important;
     text-align: center !important;
     vertical-align: middle !important;
   }
+  table.ceplus-menu-table tbody td.ceplus-holiday-nacional,
+  .ceplus-holiday-nacional {
+    background: #fff1f2 !important;
+    background-color: #fff1f2 !important;
+    color: #9f1239 !important;
+  }
+  .ceplus-holiday-nacional .ceplus-holiday-box,
+  .day-card-holiday-nacional .ceplus-holiday-box {
+    border-color: #e11d48 !important;
+    background: #ffe4e6 !important;
+    color: #9f1239 !important;
+  }
+  table.ceplus-menu-table tbody td.ceplus-holiday-vacaciones,
+  .ceplus-holiday-vacaciones {
+    background: #f0f9ff !important;
+    background-color: #f0f9ff !important;
+    color: #075985 !important;
+  }
+  .ceplus-holiday-vacaciones .ceplus-holiday-box,
+  .day-card-holiday-vacaciones .ceplus-holiday-box {
+    border-color: #0284c7 !important;
+    background: #e0f2fe !important;
+    color: #075985 !important;
+  }
+  table.ceplus-menu-table tbody td.ceplus-holiday-no-lectivo,
   .ceplus-holiday-no-lectivo {
+    background: #f1f5f9 !important;
     background-color: #f1f5f9 !important;
     color: #334155 !important;
+  }
+  .ceplus-holiday-no-lectivo .ceplus-holiday-box,
+  .day-card-holiday-no-lectivo .ceplus-holiday-box {
+    border-color: #64748b !important;
+    background: #e2e8f0 !important;
+    color: #334155 !important;
+  }
+  .ceplus-holiday-title {
+    font-size: 13.5px !important;
+    line-height: 1.2 !important;
   }
   .ceplus-holiday-inline-badge {
     display: inline-block;
@@ -686,7 +550,7 @@ const ENFORCED_LANDSCAPE_AND_HOLIDAY_CSS = `
     border: 1px dashed #d97706;
     color: #92400e;
     font-weight: 800;
-    font-size: 13px;
+    font-size: 12px;
     letter-spacing: 0.06em;
     text-transform: uppercase;
   }
@@ -817,21 +681,159 @@ const ENFORCED_LANDSCAPE_AND_HOLIDAY_CSS = `
     color: #065f46;
     white-space: nowrap;
   }
+  /* Leyenda visual de los 14 alérgenos oficiales en la zona central de la cabecera */
+  .ceplus-header-allergens {
+    width: 100%;
+    background: #ffffff;
+    border: 1.5px solid #d1e7dd;
+    border-radius: 10px;
+    padding: 6px 10px 6px 10px;
+    box-shadow: 0 2px 6px rgba(15, 41, 66, 0.04);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+  .ceplus-header-allergens .hl-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #e2ece8;
+  }
+  .ceplus-header-allergens .hl-title {
+    font-size: 9px;
+    line-height: 1.3;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #065f46;
+    white-space: nowrap;
+  }
+  .ceplus-header-allergens .hl-sub {
+    font-size: 8px;
+    line-height: 1.3;
+    font-weight: 600;
+    color: #64748b;
+    white-space: nowrap;
+  }
+  .ceplus-header-allergens table.hl-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .ceplus-header-allergens td.hl-cell {
+    padding: 1.5px 2px;
+    border: 0;
+    vertical-align: middle;
+    overflow: visible;
+  }
+  .ceplus-header-allergens .hl-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    overflow: visible;
+  }
+  .ceplus-header-allergens .hl-item-active {
+    background: #ecfdf5;
+    border-color: #6ee7b7;
+  }
+  .ceplus-header-allergens .hl-item-muted {
+    opacity: 0.5;
+  }
+  .ceplus-header-allergens .hl-icon {
+    display: inline-block;
+    width: 15px;
+    height: 15px;
+    line-height: 0;
+    flex-shrink: 0;
+  }
+  .ceplus-header-allergens .hl-name {
+    font-size: 8.5px;
+    line-height: 1.4;
+    font-weight: 600;
+    color: #334155;
+    white-space: nowrap;
+    overflow: visible;
+  }
+  .ceplus-header-allergens .hl-item-active .hl-name {
+    color: #064e3b;
+    font-weight: 800;
+  }
+  /* Personaje estilo SuperThings + etiqueta cómic debajo del logotipo del centro */
+  .ceplus-hero-banner {
+    width: 100%;
+    height: 100%;
+    border-radius: 12px;
+    border: 1.5px solid #cbd5e1;
+    padding: 2px 9px 2px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .ceplus-hero-figure {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 0;
+  }
+  .ceplus-hero-figure svg {
+    width: 76px !important;
+    height: 58px !important;
+    display: block;
+  }
+  .ceplus-hero-tag-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ceplus-hero-comic-tag {
+    display: inline-block;
+    padding: 5px 8px 6px 8px;
+    border-radius: 9px;
+    border: 2px solid #facc15;
+    box-shadow: 2.5px 2.5px 0 #0f172a;
+    font-size: 11.5px;
+    line-height: 1.15;
+    font-weight: 900;
+    letter-spacing: 0.015em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transform: rotate(-2deg);
+    text-shadow: 1px 1px 0 rgba(15, 23, 42, 0.45);
+  }
   /* Compensación fina de línea base de texto exclusivamente al rasterizar con html2canvas (PDF/JPG) */
+  .ceplus-h2c-export .ceplus-hero-comic-tag {
+    padding: 3px 8px 8px 8px !important;
+  }
   .ceplus-h2c-export .ceplus-mini-cal .mc-chip {
-    padding: 0 0 3px 0 !important;
-    line-height: 11px !important;
+    padding: 0 0 4px 0 !important;
+    line-height: 10px !important;
   }
   .ceplus-h2c-export .ceplus-mini-cal .mc-range-caption {
     padding: 1px 6px 5px 6px !important;
   }
-  .ceplus-h2c-export .course-label svg {
-    vertical-align: -5px !important;
+  .ceplus-h2c-export .ceplus-header-allergens .hl-item {
+    padding: 1px 4px 3px 4px !important;
+  }
+  .ceplus-h2c-export .ceplus-header-allergens .hl-name {
+    line-height: 1.35 !important;
+    padding-bottom: 1px !important;
   }
 `;
 
 export interface RenderWeeklyMenuParams {
   templateHtml?: string;
+  formatId?: MenuFormatId;
   school: School;
   weekInfo: CalendarWeekInfo;
   weekMenu: WeekMenu;
@@ -843,7 +845,7 @@ export interface RenderWeeklyMenuParams {
 }
 
 /**
- * Rellena la plantilla base de menú del colegio (o la plantilla visual A4 horizontal por defecto)
+ * Rellena la plantilla base de menú del colegio (o uno de los 4 formatos visuales A4 horizontales)
  * con los platos, fechas reales, logotipo, ilustraciones de alimentos, mini-calendario,
  * alérgenos y días festivos de la semana planificada.
  * Omite siempre el código del centro y la localidad en la cabecera exportada.
@@ -858,12 +860,16 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     ingredientsMap,
     seasonOverride,
     customFoodBannerSvg,
+    formatId,
   } = params;
+
+  const resolvedFormatId: MenuFormatId = formatId ?? DEFAULT_MENU_FORMAT_ID;
+  const selectedBuiltInTemplate = getMenuFormatTemplateHtml(resolvedFormatId);
 
   const baseTemplate = sanitizeMenuTemplateHtml(
     params.templateHtml && params.templateHtml.trim().length > 0
       ? params.templateHtml
-      : DEFAULT_MENU_TEMPLATE_HTML
+      : selectedBuiltInTemplate
   );
 
   const weekRangeLabel = formatSpanishWeekDateRange(weekInfo);
@@ -882,6 +888,7 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     : null;
   const foodBannerHtml =
     sanitizedCustomSvg ?? buildSeasonalFoodBannerSvg(activeSeason);
+  const heroMascotHtml = buildHeroMascotBannerHtml(resolvedFormatId);
   const miniCalendarHtml = buildMiniCalendarHtml(weekInfo, holidaysByDate);
 
   const allergenLegendText = ALLERGENS.map(
@@ -901,6 +908,7 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     '{{rango_fechas_corto}}': escapeHtml(shortWeekRangeLabel),
     '{{temporada_menu}}': escapeHtml(MENU_SEASON_LABELS[activeSeason]),
     '{{ilustracion_alimentos}}': foodBannerHtml,
+    '{{personaje_formato}}': heroMascotHtml,
     '{{mini_calendario}}': miniCalendarHtml,
     '{{adorno_pie}}': FOOTER_FOOD_ACCENT_SVG,
     '{{mes_anio}}': escapeHtml(
@@ -909,6 +917,9 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     '{{leyenda_alergenos}}': escapeHtml(allergenLegendText),
     '{{notas_pie}}': escapeHtml(defaultNotes),
   };
+
+  const daysData: DayComputedData[] = [];
+  const presentAllergensInWeek = new Set<AllergenId>();
 
   for (const dayDef of DAYS_OF_WEEK) {
     const dayKey: DayOfWeek = dayDef.id;
@@ -921,6 +932,14 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     const segundo = dayMenu?.segundoId ? recipesMap.get(dayMenu.segundoId) : undefined;
     const postre = dayMenu?.postreId ? recipesMap.get(dayMenu.postreId) : undefined;
 
+    const primeroAllergens = !holiday && primero ? getRecipeAllergens(primero, ingredientsMap) : [];
+    const segundoAllergens = !holiday && segundo ? getRecipeAllergens(segundo, ingredientsMap) : [];
+    const postreAllergens = !holiday && postre ? getRecipeAllergens(postre, ingredientsMap) : [];
+
+    for (const a of [...primeroAllergens, ...segundoAllergens, ...postreAllergens]) {
+      presentAllergensInWeek.add(a);
+    }
+
     const dayDate = dayInfoToDate(dayInfo);
     const shortDate = dayDate
       ? new Intl.DateTimeFormat('es-ES', {
@@ -929,25 +948,35 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
         }).format(dayDate)
       : '';
 
+    daysData.push({
+      dayKey,
+      dayLabel: dayDef.label,
+      shortDate,
+      holiday,
+      primero,
+      segundo,
+      postre,
+      primeroAllergens,
+      segundoAllergens,
+      postreAllergens,
+    });
+
     const allergens = buildDayAllergensSummary(
       [primero, segundo, postre],
       ingredientsMap
     );
 
     if (holiday) {
-      const holidayLabel = holiday.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO';
+      const holidayMeta = getHolidayDisplayMeta(holiday);
       const reasonText = holiday.reason?.trim() || 'Día no lectivo';
-      const holidayInlineHtml = `<div class="ceplus-holiday-inline-badge">${holidayLabel}</div>${
+      const holidayInlineHtml = `<div class="ceplus-holiday-inline-badge">${escapeHtml(holidayMeta.badgeLabel)}</div>${
         holiday.reason?.trim()
           ? `<div class="ceplus-holiday-inline-reason">${escapeHtml(holiday.reason.trim())}</div>`
           : ''
       }`;
 
       replacements[`{{${dayKey}_fecha}}`] = escapeHtml(shortDate);
-      replacements[`{{${dayKey}_clase}}`] =
-        holiday.type === 'festivo'
-          ? 'ceplus-holiday-cell ceplus-holiday-festivo'
-          : 'ceplus-holiday-cell ceplus-holiday-no-lectivo';
+      replacements[`{{${dayKey}_clase}}`] = holidayMeta.exportCellClass;
       replacements[`{{${dayKey}_primero}}`] = holidayInlineHtml;
       replacements[`{{${dayKey}_segundo}}`] = escapeHtml(reasonText);
       replacements[`{{${dayKey}_postre}}`] = 'Sin servicio de comedor';
@@ -956,24 +985,30 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     } else {
       replacements[`{{${dayKey}_fecha}}`] = escapeHtml(shortDate);
       replacements[`{{${dayKey}_clase}}`] = 'ceplus-school-day';
-      replacements[`{{${dayKey}_primero}}`] = escapeHtml(
+      replacements[`{{${dayKey}_primero}}`] = `${escapeHtml(
         primero?.name ?? 'Sin asignar'
-      );
-      replacements[`{{${dayKey}_segundo}}`] = escapeHtml(
+      )}${renderDishAllergenIconsHtml(primeroAllergens, 18)}`;
+      replacements[`{{${dayKey}_segundo}}`] = `${escapeHtml(
         segundo?.name ?? 'Sin asignar'
-      );
-      replacements[`{{${dayKey}_postre}}`] = escapeHtml(
+      )}${renderDishAllergenIconsHtml(segundoAllergens, 18)}`;
+      replacements[`{{${dayKey}_postre}}`] = `${escapeHtml(
         postre?.name ?? 'Sin asignar'
-      );
+      )}${renderDishAllergenIconsHtml(postreAllergens, 18)}`;
       replacements[`{{${dayKey}_alergenos}}`] = escapeHtml(allergens.fullText);
       replacements[`{{${dayKey}_contenido}}`] = buildDayContentHtml({
         primero,
         segundo,
         postre,
-        allergensText: allergens.fullText,
+        ingredientsMap,
       });
     }
   }
+
+  replacements['{{leyenda_alergenos_visual}}'] = renderHeaderAllergenLegendHtml(
+    presentAllergensInWeek
+  );
+  replacements['{{filas_menu_semanal}}'] = buildWeeklyMenuTableRowsHtml(daysData);
+  replacements['{{tarjetas_menu_semanal}}'] = buildWeeklyMenuCardsHtml(daysData);
 
   let output = baseTemplate;
   for (const [token, value] of Object.entries(replacements)) {
@@ -1019,9 +1054,11 @@ export function buildWeeklyMenuPlainTextSummary(params: {
     const holiday = dateKey ? holidaysByDate[dateKey] : undefined;
 
     if (holiday) {
-      const label = holiday.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO';
+      const holidayMeta = getHolidayDisplayMeta(holiday);
       const reason = holiday.reason?.trim() ? ` (${holiday.reason.trim()})` : '';
-      lines.push(`- ${dateStr}: ${label}${reason} — Sin servicio de comedor`);
+      lines.push(
+        `- ${dateStr}: ${holidayMeta.plainTextLabel}${reason} — Sin servicio de comedor`
+      );
       continue;
     }
 

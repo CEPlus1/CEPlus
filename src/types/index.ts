@@ -38,6 +38,33 @@ export const NUTRITIONAL_GROUPS: NutritionalGroup[] = [
   'Grasa',
 ];
 
+export type ProductType =
+  | 'Carne'
+  | 'Pescado'
+  | 'Verdura'
+  | 'Fruta'
+  | 'Legumbre'
+  | 'Cereal/Pasta'
+  | 'Lácteo'
+  | 'Huevo'
+  | 'Especias'
+  | 'Aceite/Condimento'
+  | 'Otros';
+
+export const PRODUCT_TYPES: ProductType[] = [
+  'Carne',
+  'Pescado',
+  'Verdura',
+  'Fruta',
+  'Legumbre',
+  'Cereal/Pasta',
+  'Lácteo',
+  'Huevo',
+  'Especias',
+  'Aceite/Condimento',
+  'Otros',
+];
+
 export type Season =
   | 'Todo el año'
   | 'Otoño/Invierno'
@@ -98,11 +125,12 @@ export interface Ingredient {
   unit: UnitMeasure;
   wastePercent: number; // 0 - 95 (%)
   nutritionalGroup: NutritionalGroup;
+  productType?: ProductType;
   season: Season;
   allergens: AllergenId[];
   isLocal?: boolean; // Producto Local / Proximidad (Km 0)
   isOrganic?: boolean; // Producto Ecológico certificado
-  isEstimatedPrice?: boolean; // Precio orientativo generado por IA pendiente de revisión
+  isEstimatedPrice?: boolean; // Precio orientativo generado automáticamente pendiente de revisión
 }
 
 export type CourseType = 'Primero' | 'Segundo' | 'Postre';
@@ -154,6 +182,7 @@ export interface GeneratedIngredientProposal {
   estimatedPricePerUnit: number;
   wastePercent: number;
   nutritionalGroup: NutritionalGroup;
+  productType?: ProductType;
   season: Season;
   allergens: AllergenId[];
   isLocal?: boolean;
@@ -208,11 +237,34 @@ export const DAYS_OF_WEEK: { id: DayOfWeek; label: string; short: string }[] = [
   { id: 'viernes', label: 'Viernes', short: 'Vie' },
 ];
 
-export type HolidayType = 'festivo' | 'no_lectivo';
+export type HolidayType =
+  | 'festivo'
+  | 'no_lectivo'
+  | 'festivo_nacional'
+  | 'vacaciones';
+
+export type HolidaySource = 'manual' | 'national_calendar';
+
+export type VacationPeriodId = 'navidad' | 'semana_santa' | 'verano';
 
 export interface HolidayEntry {
   type: HolidayType;
   reason?: string;
+  source?: HolidaySource;
+  period?: VacationPeriodId;
+}
+
+export interface SchoolCalendarConfig {
+  /** Activa la precarga automática del Calendario Escolar Nacional de España (por defecto true). */
+  spanishNationalEnabled: boolean;
+  /** Incluye opcionalmente el Lunes de Pascua en las vacaciones de Semana Santa. */
+  includeEasterMonday?: boolean;
+  /** Primer día lectivo del curso en formato MM-DD (por defecto '09-08' -> verano hasta 09-07). */
+  courseStartMonthDay?: string;
+  /** Último día lectivo del curso en formato MM-DD (por defecto '06-22' -> verano desde 06-23). */
+  courseEndMonthDay?: string;
+  /** Fechas YYYY-MM-DD en las que el centro anuló manualmente un festivo/vacación automático para convertirlo en día lectivo. */
+  workingDayOverrides?: string[];
 }
 
 export interface DayMenu {
@@ -461,6 +513,7 @@ export interface School {
   usesCustomCatalog: boolean;
   menusByDate: Record<string, DayMenu>;
   holidaysByDate: Record<string, HolidayEntry>;
+  calendarConfig?: SchoolCalendarConfig;
   rules: RegulatoryRule[];
   normativeDocuments?: NormativeDocumentRecord[];
   technicalSheetTemplate?: TechnicalSheetTemplate;

@@ -93,7 +93,7 @@ export function getCurrentSchoolYearLabel(referenceDate: Date = new Date()): str
 export function getElapsedSchoolYearWorkingDays(
   referenceDate: Date = new Date(),
   holidaysByDate: Record<string, HolidayEntry> = {},
-  maxDays: number = DEFAULT_SCHOOL_YEAR_WORKING_DAYS
+  maxDays: number = 365
 ): number {
   const start = getSchoolYearStartDate(referenceDate);
   const end = new Date(
@@ -120,6 +120,15 @@ export function getElapsedSchoolYearWorkingDays(
   return Math.max(1, Math.min(maxDays, count));
 }
 
+/** Formatea una fecha en español legible (ej. "14 de diciembre de 2026"). */
+export function formatLongSpanishDate(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('es-ES', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+}
+
 /**
  * Calcula el resumen compacto de asistencia de un empleado para el curso escolar actual:
  * - % de asistencia sobre el total de días lectivos de referencia
@@ -144,13 +153,20 @@ export function calculateEmployeeAttendance(
       Math.round(options?.configuredWorkingDays ?? DEFAULT_SCHOOL_YEAR_WORKING_DAYS)
     )
   );
-  const baseWorkingDays =
-    options?.baseMode === 'elapsed'
-      ? getElapsedSchoolYearWorkingDays(referenceDate, holidaysByDate, configured)
-      : configured;
+  const isElapsedMode = options?.baseMode === 'elapsed';
+  const baseWorkingDays = isElapsedMode
+    ? getElapsedSchoolYearWorkingDays(referenceDate, holidaysByDate, 365)
+    : configured;
 
   const schoolYearStart = getSchoolYearStartDate(referenceDate);
+  const referenceDayEnd = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate()
+  );
   const schoolYearEnd = new Date(schoolYearStart.getFullYear() + 1, 7, 31); // 31 de agosto siguiente
+  const periodLimit = isElapsedMode ? referenceDayEnd : schoolYearEnd;
+  const referenceDateKey = formatDateKey(referenceDayEnd);
 
   let justifiedDays = 0;
   let unjustifiedDays = 0;
@@ -161,15 +177,28 @@ export function calculateEmployeeAttendance(
   for (const inc of employee.incidents ?? []) {
     incidentAttachmentsCount += (inc.attachments ?? []).length;
 
-    // Filtrar incidencias pertenecientes al curso escolar en curso
+    // Filtrar incidencias pertenecientes al periodo evaluado (curso escolar o hasta hoy)
     const start = parseDateKey(inc.startDate);
     if (!Number.isNaN(start.getTime())) {
-      if (start < schoolYearStart || start > schoolYearEnd) {
+      if (start < schoolYearStart || start > periodLimit) {
         continue;
       }
     }
 
-    const days = countIncidentWorkingDays(inc.startDate, inc.endDate, holidaysByDate);
+    // En modo tiempo real hasta hoy, acotar rangos que se extiendan más allá de la fecha de corte
+    let effectiveEndDate = inc.endDate;
+    if (isElapsedMode && effectiveEndDate) {
+      const parsedEnd = parseDateKey(effectiveEndDate);
+      if (!Number.isNaN(parsedEnd.getTime()) && parsedEnd > referenceDayEnd) {
+        effectiveEndDate = referenceDateKey;
+      }
+    }
+
+    const days = countIncidentWorkingDays(
+      inc.startDate,
+      effectiveEndDate,
+      holidaysByDate
+    );
 
     if (inc.type === 'Falta justificada') {
       justifiedDays += days;

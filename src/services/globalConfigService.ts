@@ -32,6 +32,11 @@ import {
 import { getConfiguredAdminEmail, normalizeEmail } from './authService';
 import { saveCloudUserAppState } from './cloudStorageService';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
+import {
+  mergeProtectedOwnerEmployees,
+  sanitizeGlobalConfigForExport,
+  stripEmployeesForRemoteSupport,
+} from '../utils/rgpdPrivacy';
 
 /**
  * ============================================================================
@@ -567,13 +572,14 @@ export function syncUserIntoGlobalConfig(
 }
 
 export function exportGlobalConfigJson(config: GlobalAppConfig): string {
+  const sanitized = sanitizeGlobalConfigForExport(config);
   return JSON.stringify(
     {
       format: 'ceplus_global_backup_v1',
       exportedAt: new Date().toISOString(),
-      config,
+      config: sanitized,
     },
-    null,
+    (key, value) => (key === 'employees' || key === 'empleados' ? undefined : value),
     2
   );
 }
@@ -628,11 +634,15 @@ export function parseAndValidateGlobalConfigImport(
 
 /**
  * Carga el espacio de datos de cualquier usuario gestionado para entrar en Modo Soporte.
+ * RGPD: Por defecto (`stripEmployeesForRgpd = true`), excluye y omite por completo
+ * las fichas de Empleados y sus registros de auditoría personales antes de devolver el estado.
  */
 export function loadTargetUserWorkspaceLocal(
   targetUser: ManagedUserRecord,
-  storageOverride?: Pick<Storage, 'getItem'>
+  storageOverride?: Pick<Storage, 'getItem'>,
+  options?: { stripEmployeesForRgpd?: boolean }
 ): AppStateData {
+  const stripForRgpd = options?.stripEmployeesForRgpd ?? true;
   const storage =
     storageOverride ??
     (typeof window !== 'undefined' && window.localStorage
@@ -645,29 +655,63 @@ export function loadTargetUserWorkspaceLocal(
     initialSchoolName: targetUser.schools[0]?.name,
   };
 
+  let loaded: AppStateData;
   if (!storage) {
-    return normalizeIsolatedUserState(null, fakeAuthUser);
+    loaded = normalizeIsolatedUserState(null, fakeAuthUser);
+  } else {
+    try {
+      const raw = storage.getItem(getUserDatabaseKey(targetUser.id));
+      loaded = raw
+        ? normalizeIsolatedUserState(JSON.parse(raw), fakeAuthUser)
+        : normalizeIsolatedUserState(null, fakeAuthUser);
+    } catch {
+      loaded = normalizeIsolatedUserState(null, fakeAuthUser);
+    }
   }
+
+  return stripForRgpd ? stripEmployeesForRemoteSupport(loaded) : loaded;
+}
+
+/**
+ * Combina el estado sanitizado editado en Modo Soporte Remoto con las fichas
+ * protegidas de Empleados del titular almacenadas en localStorage, para que
+ * ninguna edición remota de menús/recetas/normativas sobrescriba ni borre empleados.
+ */
+export function mergeStateWithStoredOwnerEmployees(
+  targetUserId: string,
+  sanitizedState: AppStateData,
+  storageOverride?: Pick<Storage, 'getItem'>
+): AppStateData {
+  const storage =
+    storageOverride ??
+    (typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage
+      : null);
+
+  if (!storage) return sanitizedState;
 
   try {
-    const raw = storage.getItem(getUserDatabaseKey(targetUser.id));
-    if (raw) {
-      return normalizeIsolatedUserState(JSON.parse(raw), fakeAuthUser);
-    }
+    const raw = storage.getItem(getUserDatabaseKey(targetUserId));
+    if (!raw) return sanitizedState;
+    const existingOwnerState = JSON.parse(raw) as Partial<AppStateData>;
+    return mergeProtectedOwnerEmployees(sanitizedState, existingOwnerState);
   } catch {
-    // Fallback a estado inicializado con sus centros conocidos
+    return sanitizedState;
   }
-
-  return normalizeIsolatedUserState(null, fakeAuthUser);
 }
 
 export async function saveTargetUserWorkspace(
   targetUserId: string,
   state: AppStateData,
-  storageOverride?: Pick<Storage, 'setItem'>
+  storageOverride?: Pick<Storage, 'getItem' | 'setItem'>,
+  options?: { preserveOwnerEmployees?: boolean }
 ): Promise<{ ok: boolean; error?: string }> {
-  saveUserAppState(targetUserId, state, storageOverride);
-  return saveCloudUserAppState(targetUserId, state, storageOverride);
+  const stateToPersist =
+    options?.preserveOwnerEmployees ?? true
+      ? mergeStateWithStoredOwnerEmployees(targetUserId, state, storageOverride)
+      : state;
+  saveUserAppState(targetUserId, stateToPersist, storageOverride);
+  return saveCloudUserAppState(targetUserId, stateToPersist, storageOverride);
 }
 
 /**
@@ -683,6 +727,8 @@ export function collectGlobalAuditEntries(
   const seenIds = new Set<string>();
 
   for (const entry of config.adminAuditLogs ?? []) {
+    // RGPD: excluir cualquier entrada de ámbito personal de empleados
+    if (entry.scope === 'employees') continue;
     if (seenIds.has(entry.id)) continue;
     seenIds.add(entry.id);
     rows.push({
@@ -729,6 +775,8 @@ export function collectGlobalAuditEntries(
         for (const school of parsed.schools) {
           if (!Array.isArray(school.auditLogs)) continue;
           for (const log of school.auditLogs) {
+            // RGPD: nunca exponer datos ni historial de Empleados en la auditoría global
+            if (log.scope === 'employees') continue;
             const compositeId = `${userId}:${log.id}`;
             if (seenIds.has(compositeId)) continue;
             seenIds.add(compositeId);

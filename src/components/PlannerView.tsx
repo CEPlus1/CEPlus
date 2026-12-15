@@ -45,6 +45,7 @@ import {
   getRecipeAllergens,
 } from '../utils/calculations';
 import { validateWeekMenu } from '../utils/ruleEngine';
+import { getHolidayDisplayMeta } from '../utils/spanishSchoolCalendar';
 import { CePlusLogo } from './CePlusLogo';
 import { WeeklyMenuExportModal } from './WeeklyMenuExportModal';
 
@@ -97,6 +98,7 @@ interface HolidayModalState {
   type: HolidayType;
   reason: string;
   hasDishes: boolean;
+  existingHoliday?: HolidayEntry;
 }
 
 export function PlannerView({
@@ -311,47 +313,60 @@ export function PlannerView({
   ) => {
     const existing = holidaysByDate[dayInfo.dateKey];
     setContextMenu(null);
+    const normalizedType: HolidayType =
+      type === 'festivo' || type === 'no_lectivo' ? type : 'festivo';
 
     if (hasDishes || openReasonModal) {
       setHolidayModal({
         dayInfo,
-        type,
+        type: normalizedType,
         reason: existing?.reason ?? '',
         hasDishes,
+        existingHoliday: existing,
       });
       return;
     }
 
-    onSetHoliday(dayInfo.dateKey, { type, reason: existing?.reason }, dayInfo.fullDateLabel);
+    const entry: HolidayEntry = {
+      type: normalizedType,
+      reason: existing?.reason,
+      source: 'manual',
+    };
+    const meta = getHolidayDisplayMeta(entry);
+    onSetHoliday(dayInfo.dateKey, entry, dayInfo.fullDateLabel);
     setFeedbackBanner(
-      `${dayInfo.fullDateLabel} marcado como ${type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO'}.`
+      `${dayInfo.fullDateLabel} marcado como ${meta.badgeLabel}.`
     );
   };
 
   const handleConfirmHolidayModal = () => {
     if (!holidayModal) return;
     const cleanReason = holidayModal.reason.trim();
+    const entry: HolidayEntry = {
+      type: holidayModal.type,
+      reason: cleanReason || undefined,
+      source: 'manual',
+    };
+    const meta = getHolidayDisplayMeta(entry);
     onSetHoliday(
       holidayModal.dayInfo.dateKey,
-      {
-        type: holidayModal.type,
-        reason: cleanReason || undefined,
-      },
+      entry,
       holidayModal.dayInfo.fullDateLabel
     );
     setFeedbackBanner(
-      `${holidayModal.dayInfo.fullDateLabel} marcado como ${
-        holidayModal.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO'
-      }${cleanReason ? ` (${cleanReason})` : ''}.`
+      `${holidayModal.dayInfo.fullDateLabel} marcado como ${meta.badgeLabel}${
+        cleanReason ? ` (${cleanReason})` : ''
+      }.`
     );
     setHolidayModal(null);
   };
 
   const handleRemoveHolidayAction = (dayInfo: CalendarDayInfo) => {
     setContextMenu(null);
+    setHolidayModal(null);
     onRemoveHoliday(dayInfo.dateKey, dayInfo.fullDateLabel);
     setFeedbackBanner(
-      `Se ha restaurado ${dayInfo.fullDateLabel} como día lectivo.`
+      `${dayInfo.fullDateLabel} convertido en día lectivo para ${school.name}.`
     );
   };
 
@@ -362,49 +377,77 @@ export function PlannerView({
   // Sub-componente reutilizable para menú contextual + modal de festivo
   const holidayOverlays = (
     <>
-      {contextMenu && (
-        <div
-          role="menu"
-          data-testid="day-context-menu"
-          style={{ top: contextMenu.y, left: contextMenu.x }}
-          onClick={(e) => e.stopPropagation()}
-          className="no-print fixed z-50 w-64 rounded-lg border border-slate-200 bg-white py-1.5 shadow-xl"
-        >
-          <div className="border-b border-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-500">
-            {contextMenu.dayInfo.fullDateLabel}
-          </div>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() =>
-              requestMarkHoliday(
-                contextMenu.dayInfo,
-                'festivo',
-                contextMenu.hasDishes
-              )
-            }
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-amber-900 hover:bg-amber-50"
+      {contextMenu && (() => {
+        const existingMeta = contextMenu.existingHoliday
+          ? getHolidayDisplayMeta(contextMenu.existingHoliday)
+          : null;
+        return (
+          <div
+            role="menu"
+            data-testid="day-context-menu"
+            style={{ top: contextMenu.y, left: contextMenu.x }}
+            onClick={(e) => e.stopPropagation()}
+            className="no-print fixed z-50 w-72 rounded-lg border border-slate-200 bg-white py-1.5 shadow-xl"
           >
-            <CalendarOff className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
-            Marcar como FESTIVO
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() =>
-              requestMarkHoliday(
-                contextMenu.dayInfo,
-                'no_lectivo',
-                contextMenu.hasDishes
-              )
-            }
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100"
-          >
-            <CalendarOff className="h-3.5 w-3.5 text-slate-500 shrink-0" aria-hidden="true" />
-            Marcar como Libre Disposición / No lectivo
-          </button>
-          {contextMenu.existingHoliday && (
-            <>
+            <div className="border-b border-slate-100 px-3 py-1.5">
+              <div className="text-[11px] font-semibold text-slate-600">
+                {contextMenu.dayInfo.fullDateLabel}
+              </div>
+              {existingMeta && contextMenu.existingHoliday && (
+                <div className={`mt-0.5 text-[10.5px] font-bold uppercase ${existingMeta.uiTitleTextClass}`}>
+                  {existingMeta.badgeLabel}
+                  {contextMenu.existingHoliday.reason
+                    ? ` · ${contextMenu.existingHoliday.reason}`
+                    : ''}
+                </div>
+              )}
+            </div>
+            {contextMenu.existingHoliday && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="convert-to-working-day-btn"
+                  onClick={() => handleRemoveHolidayAction(contextMenu.dayInfo)}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                >
+                  <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Convertir en día lectivo
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+              </>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() =>
+                requestMarkHoliday(
+                  contextMenu.dayInfo,
+                  'festivo',
+                  contextMenu.hasDishes
+                )
+              }
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-amber-900 hover:bg-amber-50"
+            >
+              <CalendarOff className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+              Marcar como FESTIVO LOCAL
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() =>
+                requestMarkHoliday(
+                  contextMenu.dayInfo,
+                  'no_lectivo',
+                  contextMenu.hasDishes
+                )
+              }
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100"
+            >
+              <CalendarOff className="h-3.5 w-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+              Marcar como LIBRE DISPOSICIÓN
+            </button>
+            {contextMenu.existingHoliday && (
               <button
                 type="button"
                 role="menuitem"
@@ -419,22 +462,12 @@ export function PlannerView({
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                Añadir o editar motivo
+                Personalizar tipo o motivo
               </button>
-              <div className="my-1 border-t border-slate-100" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => handleRemoveHolidayAction(contextMenu.dayInfo)}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
-              >
-                <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                Quitar festivo
-              </button>
-            </>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
 
       {holidayModal && (
         <div
@@ -453,7 +486,7 @@ export function PlannerView({
                   Configurar día no lectivo — {holidayModal.dayInfo.fullDateLabel}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
-                  Este festivo se guarda únicamente para {school.name}.
+                  Este cambio se guarda únicamente para {school.name}.
                 </p>
               </div>
               <button
@@ -475,10 +508,16 @@ export function PlannerView({
               </div>
             )}
 
+            {holidayModal.existingHoliday?.source === 'national_calendar' && (
+              <div className="mt-4 rounded-md border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+                Fecha precargada automáticamente del <strong>Calendario Escolar Nacional de España</strong>. Puedes personalizar su etiqueta local o convertirla en día lectivo.
+              </div>
+            )}
+
             <div className="mt-4 space-y-3">
               <div>
                 <span className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Tipo de jornada
+                  Tipo de jornada manual
                 </span>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -492,7 +531,7 @@ export function PlannerView({
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    FESTIVO
+                    FESTIVO LOCAL
                   </button>
                   <button
                     type="button"
@@ -505,7 +544,7 @@ export function PlannerView({
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    NO LECTIVO / Libre disp.
+                    LIBRE DISPOSICIÓN
                   </button>
                 </div>
               </div>
@@ -530,23 +569,37 @@ export function PlannerView({
               </div>
             </div>
 
-            <div className="mt-5 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setHolidayModal(null)}
-                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmHolidayModal}
-                className="rounded-md bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-800"
-              >
-                {holidayModal.hasDishes
-                  ? 'Confirmar y eliminar menú'
-                  : 'Confirmar festivo'}
-              </button>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5">
+              {holidayModal.existingHoliday ? (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveHolidayAction(holidayModal.dayInfo)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                >
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Convertir en día lectivo
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setHolidayModal(null)}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmHolidayModal}
+                  className="rounded-md bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-800"
+                >
+                  {holidayModal.hasDishes
+                    ? 'Confirmar y eliminar menú'
+                    : 'Guardar festivo'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -661,7 +714,7 @@ export function PlannerView({
 
         {/* Leyenda discreta de estados + pista clic derecho festivos */}
         <div className="no-print flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-emerald-600" aria-hidden="true" />
               Cumple normativa
@@ -671,8 +724,16 @@ export function PlannerView({
               Alerta normativa
             </span>
             <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-rose-600" aria-hidden="true" />
+              Festivo nacional
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-sky-500" aria-hidden="true" />
+              Vacaciones
+            </span>
+            <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
-              Festivo / No lectivo
+              Festivo local / Libre disp.
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-slate-300" aria-hidden="true" />
@@ -680,7 +741,7 @@ export function PlannerView({
             </span>
           </div>
           <span className="text-[11px] text-slate-400">
-            Clic derecho en cualquier día para marcar FESTIVO o libre disposición.
+            Clic derecho en cualquier día para marcar festivo local o convertirlo en día lectivo.
           </span>
         </div>
 
@@ -766,8 +827,8 @@ export function PlannerView({
                       ·
                     </span>
                     {val.schoolDaysCount === 0 ? (
-                      <span className="text-xs font-semibold text-amber-800">
-                        Festivo
+                      <span className="text-xs font-semibold text-sky-800">
+                        No lectiva
                       </span>
                     ) : val.plannedDays === 0 ? (
                       <span className="text-xs text-slate-500">Pendiente</span>
@@ -810,6 +871,9 @@ export function PlannerView({
                 <div className="grid grid-cols-1 divide-y divide-slate-200 md:grid-cols-5 md:divide-x md:divide-y-0">
                   {weekInfo.days.map((dayInfo) => {
                     const holiday = holidaysByDate[dayInfo.dateKey];
+                    const holidayMeta = holiday
+                      ? getHolidayDisplayMeta(holiday)
+                      : null;
                     const dayMenu = weekMenu.days[dayInfo.dayOfWeek];
                     const p = dayMenu.primeroId
                       ? recipesMap.get(dayMenu.primeroId)
@@ -830,18 +894,18 @@ export function PlannerView({
                     const issues = dayReasons.get(dayInfo.dayOfWeek) ?? [];
                     const hasCompleteDay = Boolean(p && s && d);
 
-                    const dotColor = holiday
-                      ? 'bg-amber-500'
+                    const dotColor = holidayMeta
+                      ? holidayMeta.uiDotClass
                       : !dayCost.hasAnyDish
                         ? 'bg-slate-300'
                         : issues.length > 0 || (!val.isFullyCompliant && !hasCompleteDay)
                           ? 'bg-red-600'
                           : 'bg-emerald-600';
 
-                    const statusText = holiday
-                      ? holiday.type === 'festivo'
-                        ? 'Festivo'
-                        : 'No lectivo'
+                    const statusText = holidayMeta
+                      ? holiday?.reason
+                        ? `${holidayMeta.shortLabel}: ${holiday.reason}`
+                        : holidayMeta.shortLabel
                       : !dayCost.hasAnyDish
                         ? 'Sin planificar'
                         : issues.length > 0
@@ -856,6 +920,7 @@ export function PlannerView({
                         data-date={dayInfo.dateKey}
                         data-today={dayInfo.isToday ? 'true' : undefined}
                         data-holiday={holiday ? holiday.type : undefined}
+                        data-holiday-source={holiday?.source}
                         data-outside-month={isOutsideMonth ? 'true' : undefined}
                         aria-disabled={isOutsideMonth ? true : undefined}
                         onContextMenu={(e) => {
@@ -865,10 +930,8 @@ export function PlannerView({
                         className={`flex flex-col justify-between p-3 text-xs transition-colors ${
                           isOutsideMonth
                             ? 'bg-slate-100/75 text-slate-400 opacity-55 select-none'
-                            : holiday
-                              ? holiday.type === 'festivo'
-                                ? 'bg-amber-50/85 ring-1 ring-inset ring-amber-300/90'
-                                : 'bg-slate-100/95 ring-1 ring-inset ring-slate-300'
+                            : holidayMeta
+                              ? holidayMeta.uiCellClass
                               : dayInfo.isToday
                                 ? 'bg-emerald-50/50 ring-2 ring-inset ring-emerald-600'
                                 : 'hover:bg-slate-50/70'
@@ -881,10 +944,8 @@ export function PlannerView({
                                 className={`text-[11.5px] font-semibold truncate ${
                                   isOutsideMonth
                                     ? 'text-slate-400'
-                                    : holiday
-                                      ? holiday.type === 'festivo'
-                                        ? 'text-amber-950'
-                                        : 'text-slate-700'
+                                    : holidayMeta
+                                      ? holidayMeta.uiHeaderTextClass
                                       : dayInfo.isToday
                                         ? 'text-emerald-950'
                                         : 'text-slate-800'
@@ -918,29 +979,21 @@ export function PlannerView({
 
                           {isOutsideMonth ? (
                             <p className="py-2 text-[11px] text-slate-400">
-                              {holiday
-                                ? holiday.type === 'festivo'
-                                  ? 'FESTIVO'
-                                  : 'NO LECTIVO'
+                              {holidayMeta
+                                ? holidayMeta.badgeLabel
                                 : dayCost.hasAnyDish
                                   ? `${p?.name ?? '—'} · ${s?.name ?? '—'}`
                                   : 'Fuera del mes'}
                             </p>
-                          ) : holiday ? (
+                          ) : holiday && holidayMeta ? (
                             <div className="py-2">
                               <div
-                                className={`font-display text-xs font-extrabold uppercase tracking-wider ${
-                                  holiday.type === 'festivo'
-                                    ? 'text-amber-900'
-                                    : 'text-slate-700'
-                                }`}
+                                className={`font-display text-[11.5px] font-extrabold uppercase tracking-wider leading-tight ${holidayMeta.uiTitleTextClass}`}
                               >
-                                {holiday.type === 'festivo'
-                                  ? 'FESTIVO'
-                                  : 'NO LECTIVO'}
+                                {holidayMeta.badgeLabel}
                               </div>
                               {holiday.reason && (
-                                <p className="mt-1 text-[11px] leading-snug text-slate-600 line-clamp-2">
+                                <p className="mt-1 text-[11px] leading-snug text-slate-700 line-clamp-2">
                                   {holiday.reason}
                                 </p>
                               )}
@@ -1162,6 +1215,7 @@ export function PlannerView({
         <div className="xl:col-span-8 space-y-3">
           {activeWeekInfo.days.map((dayInfo) => {
             const holiday = holidaysByDate[dayInfo.dateKey];
+            const holidayMeta = holiday ? getHolidayDisplayMeta(holiday) : null;
             const dayMenu = activeWeekMenu.days[dayInfo.dayOfWeek];
             const dayCost = calculateDayMenuCost(
               dayMenu,
@@ -1195,15 +1249,14 @@ export function PlannerView({
                 key={dayInfo.dateKey}
                 data-date={dayInfo.dateKey}
                 data-holiday={holiday ? holiday.type : undefined}
+                data-holiday-source={holiday?.source}
                 aria-label={`Menú del ${dayInfo.fullDateLabel}`}
                 onContextMenu={(e) =>
                   handleDayContextMenu(e, dayInfo, dayCost.hasAnyDish)
                 }
                 className={`rounded-lg border p-4 transition-colors print-break-inside-avoid ${
-                  holiday
-                    ? holiday.type === 'festivo'
-                      ? 'border-amber-300 bg-amber-50/75'
-                      : 'border-slate-300 bg-slate-100/80'
+                  holidayMeta
+                    ? holidayMeta.uiCardClass
                     : dayIssues.length > 0
                       ? 'border-red-300 bg-white'
                       : dayInfo.isToday
@@ -1250,11 +1303,12 @@ export function PlannerView({
                     {holiday ? (
                       <button
                         type="button"
+                        data-testid={`convert-working-day-${dayInfo.dateKey}`}
                         onClick={() => handleRemoveHolidayAction(dayInfo)}
                         className="no-print inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-50 whitespace-nowrap"
                       >
                         <Undo2 className="h-3 w-3" aria-hidden="true" />
-                        Quitar festivo
+                        Convertir en día lectivo
                       </button>
                     ) : (
                       <button
@@ -1276,23 +1330,24 @@ export function PlannerView({
                   </div>
                 </div>
 
-                {holiday ? (
+                {holiday && holidayMeta ? (
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
                       <div
-                        className={`font-display text-sm font-extrabold uppercase tracking-wider ${
-                          holiday.type === 'festivo'
-                            ? 'text-amber-900'
-                            : 'text-slate-800'
-                        }`}
+                        className={`font-display text-sm font-extrabold uppercase tracking-wider ${holidayMeta.uiTitleTextClass}`}
                       >
-                        {holiday.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO'}
+                        {holidayMeta.badgeLabel}
                       </div>
-                      <p className="mt-0.5 text-xs text-slate-600">
+                      <p className="mt-0.5 text-xs font-medium text-slate-700">
                         {holiday.reason
                           ? holiday.reason
                           : 'Día sin servicio de comedor. Excluido automáticamente de pedidos y del cómputo de días lectivos.'}
                       </p>
+                      {holidayMeta.isAutomatic && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Calendario Escolar Nacional de España · Excluido de pedidos y valoración normativa.
+                        </p>
+                      )}
                     </div>
 
                     <button
@@ -1412,7 +1467,7 @@ export function PlannerView({
                     </div>
 
                     {dayCost.hasAnyDish && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
                         <div>
                           Alérgenos:{' '}
                           {dayAllergens.length === 0 ? (
@@ -1426,11 +1481,6 @@ export function PlannerView({
                                 .join(', ')}
                             </span>
                           )}
-                        </div>
-                        <div className="font-mono tabular-nums text-slate-500">
-                          Inf. {formatEuro(dayCost.infantil)} · P1{' '}
-                          {formatEuro(dayCost.primaria1)} · P2{' '}
-                          {formatEuro(dayCost.primaria2)}
                         </div>
                       </div>
                     )}
@@ -1477,7 +1527,7 @@ export function PlannerView({
             {activeValidation.holidayCount > 0 && (
               <div
                 data-testid="validator-school-days-banner"
-                className="mt-3 rounded-md border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950"
+                className="mt-3 rounded-md border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs text-sky-950"
               >
                 Semana con{' '}
                 <strong>
@@ -1485,7 +1535,7 @@ export function PlannerView({
                   {activeValidation.schoolDaysCount === 1 ? '' : 's'} lectivo
                   {activeValidation.schoolDaysCount === 1 ? '' : 's'}
                 </strong>{' '}
-                ({activeValidation.holidayCount} festivo
+                ({activeValidation.holidayCount} no lectivo
                 {activeValidation.holidayCount === 1 ? '' : 's'} excluido
                 {activeValidation.holidayCount === 1 ? '' : 's'}).
               </div>

@@ -22,11 +22,17 @@ import {
   WeekMenu,
 } from '../types';
 import { formatUserAuditLabel } from '../services/authService';
+import { saveLocalEmployeesBackup } from '../services/employeesService';
 import { addDays, formatDateKey, getMondayOfWeek } from './calendarDates';
 import {
   DEFAULT_SCHOOL_YEAR_WORKING_DAYS,
   normalizeEmployeesList,
 } from './employeeUtils';
+import { stripEmployeesFromPersistedAppState } from './rgpdPrivacy';
+import {
+  createDefaultSchoolCalendarConfig,
+  normalizeSchoolCalendarConfig,
+} from './spanishSchoolCalendar';
 
 const STORAGE_KEY_V3 = 'ceplus_state_v3';
 const LEGACY_STORAGE_KEY_V2 = 'ceplus_state_v2';
@@ -187,6 +193,7 @@ export function migrateLegacyState(
           s.holidaysByDate && typeof s.holidaysByDate === 'object'
             ? s.holidaysByDate
             : {},
+        calendarConfig: normalizeSchoolCalendarConfig(s.calendarConfig),
         rules:
           Array.isArray(s.rules) && s.rules.length > 0
             ? s.rules
@@ -305,6 +312,7 @@ export function migrateLegacyState(
           usesCustomCatalog: false,
           menusByDate: convertLegacyWeeksToDateMap(candidate.weeks, referenceDate),
           holidaysByDate: {},
+          calendarConfig: createDefaultSchoolCalendarConfig(),
           rules,
           normativeDocuments: [],
           auditLogs: migratedLogs,
@@ -351,7 +359,8 @@ export function saveAppState(state: AppStateData): void {
     return;
   }
   try {
-    window.localStorage.setItem(STORAGE_KEY_V3, JSON.stringify(state));
+    const sanitized = stripEmployeesFromPersistedAppState(state);
+    window.localStorage.setItem(STORAGE_KEY_V3, JSON.stringify(sanitized));
   } catch {
     // Silenciar errores de cuota de almacenamiento
   }
@@ -416,9 +425,9 @@ export function createEmptyUserState(
           usesCustomCatalog: false,
           menusByDate: {},
           holidaysByDate: {},
+          calendarConfig: createDefaultSchoolCalendarConfig(),
           rules: baseRules,
           normativeDocuments: [],
-          employees: [],
           schoolYearWorkingDays: DEFAULT_SCHOOL_YEAR_WORKING_DAYS,
           auditLogs: [],
         },
@@ -471,6 +480,7 @@ export function normalizeIsolatedUserState(
       s.holidaysByDate && typeof s.holidaysByDate === 'object'
         ? s.holidaysByDate
         : {},
+    calendarConfig: normalizeSchoolCalendarConfig(s.calendarConfig),
     rules:
       Array.isArray(s.rules) && s.rules.length > 0
         ? s.rules
@@ -599,7 +609,7 @@ export function loadUserAppState(
     }
 
     const emptyState = createEmptyUserState(user);
-    storage.setItem(dbKey, JSON.stringify(emptyState));
+    saveUserAppState(user.id, emptyState, storage);
     return emptyState;
   } catch {
     return createEmptyUserState(user);
@@ -618,7 +628,9 @@ export function saveUserAppState(
       : null);
   if (!storage || !userId) return;
   try {
-    storage.setItem(getUserDatabaseKey(userId), JSON.stringify(state));
+    // RGPD: nunca serializar fichas de Empleados dentro del JSON general de colegios (`ceplus_db_*`)
+    const sanitized = stripEmployeesFromPersistedAppState(state);
+    storage.setItem(getUserDatabaseKey(userId), JSON.stringify(sanitized));
   } catch {
     // Silenciar errores de cuota
   }
@@ -653,6 +665,18 @@ export function loadDemoDataForUser(
     })),
     currentUser: formatUserAuditLabel(user),
   };
+
+  // Guardar los empleados de demostración exclusivamente en su respaldo aislado (`ceplus_empleados_*`)
+  const demoEmployeesBySchool: Record<string, NonNullable<School['employees']>> = {};
+  for (const school of demoState.schools) {
+    const normalizedEmps = normalizeEmployeesList(school.employees);
+    if (normalizedEmps.length > 0) {
+      demoEmployeesBySchool[school.id] = normalizedEmps;
+    }
+  }
+  saveLocalEmployeesBackup(user.id, demoEmployeesBySchool, storageOverride);
+
+  // El JSON general de colegios se guarda siempre SIN empleados
   saveUserAppState(user.id, demoState, storageOverride);
   return demoState;
 }

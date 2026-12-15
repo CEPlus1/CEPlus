@@ -104,6 +104,22 @@ export async function captureMenuHtmlToCanvas(
     const target =
       (doc.getElementById('ceplus-a4-sheet') as HTMLElement | null) ?? doc.body;
 
+    // Medir altura real útil de cada celda/bloque de plato para evitar cualquier colapso de height:100% en html2canvas
+    const originalInners = Array.from(
+      doc.querySelectorAll<HTMLElement>('.dish-cell-inner')
+    );
+    const measuredInnerHeights = originalInners.map((el) => {
+      const parent = el.parentElement;
+      if (parent && parent.tagName === 'TD') {
+        const cs = doc.defaultView?.getComputedStyle(parent);
+        const pt = cs ? parseFloat(cs.paddingTop) || 0 : 0;
+        const pb = cs ? parseFloat(cs.paddingBottom) || 0 : 0;
+        const avail = Math.max(0, Math.floor(parent.clientHeight - pt - pb));
+        if (avail > 0) return avail;
+      }
+      return Math.floor(el.getBoundingClientRect().height);
+    });
+
     const canvas = await html2canvas(target, {
       scale,
       useCORS: true,
@@ -116,6 +132,15 @@ export async function captureMenuHtmlToCanvas(
       logging: false,
       onclone: (clonedDoc) => {
         clonedDoc.documentElement.classList.add('ceplus-h2c-export');
+        const clonedInners = Array.from(
+          clonedDoc.querySelectorAll<HTMLElement>('.dish-cell-inner')
+        );
+        clonedInners.forEach((el, idx) => {
+          const h = measuredInnerHeights[idx];
+          if (h && h > 0) {
+            el.style.height = `${h}px`;
+          }
+        });
       },
     });
 

@@ -1,10 +1,20 @@
-import { AlertTriangle, Info, LifeBuoy, Menu, Wrench } from 'lucide-react';
+import {
+  AlertTriangle,
+  Info,
+  LifeBuoy,
+  Lock,
+  Menu,
+  Settings,
+  ShieldAlert,
+  Wrench,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AuditLogView } from './components/AuditLogView';
 import { AuthScreen } from './components/AuthScreen';
 import { EmployeesView } from './components/EmployeesView';
 import { IngredientsView } from './components/IngredientsView';
+import { MySchoolSettingsModal } from './components/MySchoolSettingsModal';
 import { OnboardingWelcomeCard } from './components/OnboardingWelcomeCard';
 import { PlannerView } from './components/PlannerView';
 import { ProcurementView } from './components/ProcurementView';
@@ -24,10 +34,20 @@ import {
   loadCloudUserAppState,
 } from './services/cloudStorageService';
 import {
+  deleteEmployeeRecord,
+  deleteSchoolEmployeesRecords,
+  extractAndMigrateLegacyEmployees,
+  getLocalEmployeesBackupKey,
+  loadEmployeesBySchool,
+  syncDemoEmployeesBatch,
+  upsertEmployeeRecord,
+} from './services/employeesService';
+import {
   extractSchoolSummaries,
   loadGlobalConfig,
   loadLocalGlobalConfig,
   loadTargetUserWorkspaceLocal,
+  mergeStateWithStoredOwnerEmployees,
   saveGlobalConfig,
   syncUserIntoGlobalConfig,
 } from './services/globalConfigService';
@@ -53,6 +73,7 @@ import {
   Recipe,
   RegulatoryRule,
   School,
+  SchoolCalendarConfig,
   SchoolMenuTemplate,
   SupportSessionState,
   TechnicalSheetTemplate,
@@ -76,6 +97,20 @@ import {
   mergeApprovedNormativeRules,
 } from './utils/normativeAnalysis';
 import { generateViableWeekMenu } from './utils/ruleEngine';
+import {
+  createDefaultSchoolCalendarConfig,
+  getHolidayDisplayMeta,
+  normalizeSchoolCalendarConfig,
+  resolveSchoolHolidayForDate,
+  resolveSchoolHolidaysForYears,
+} from './utils/spanishSchoolCalendar';
+import {
+  RGPD_EMPLOYEES_BLOCKED_MESSAGE,
+  canAccessModule,
+  isForeignSupportSession,
+  stripEmployeesForRemoteSupport,
+  stripEmployeesFromPersistedAppState,
+} from './utils/rgpdPrivacy';
 import {
   createEmptyUserState,
   getUserDatabaseKey,
@@ -121,6 +156,9 @@ export default function App() {
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [state, setState] = useState<AppStateData | null>(null);
+  const [employeesBySchool, setEmployeesBySchool] = useState<
+    Record<string, Employee[]>
+  >({});
   const [loadingCloudData, setLoadingCloudData] = useState<boolean>(false);
   const [activeModule, setActiveModule] = useState<ModuleId>('planner');
   const [supportSession, setSupportSession] =
@@ -136,6 +174,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [generatorSeed, setGeneratorSeed] = useState<number>(0);
   const [isDemoDialogOpen, setIsDemoDialogOpen] = useState<boolean>(false);
+  const [isMySchoolModalOpen, setIsMySchoolModalOpen] = useState<boolean>(false);
   const [schoolModalSignal, setSchoolModalSignal] = useState<number>(0);
   const [editActiveSchoolSignal, setEditActiveSchoolSignal] = useState<number>(0);
   const [bulkImportSignal, setBulkImportSignal] = useState<number>(0);
@@ -145,6 +184,8 @@ export default function App() {
   const hydratedUserIdRef = useRef<string | null>(null);
   const skipNextSyncRef = useRef<boolean>(false);
   const adminOwnStateRef = useRef<AppStateData | null>(null);
+  const adminOwnEmployeesRef = useRef<Record<string, Employee[]> | null>(null);
+  const supportReturnModuleRef = useRef<ModuleId>('schools');
 
   // Aplicar colores de marca dinámicos y título global en vivo
   useEffect(() => {
@@ -198,14 +239,44 @@ export default function App() {
     setLoadingCloudData(true);
     try {
       const loaded = await loadCloudUserAppState(user);
+      // Migrar posibles empleados heredados fuera del JSON general de colegios
+      const migratedEmployees = extractAndMigrateLegacyEmployees(
+        user.id,
+        loaded.state.schools
+      );
+      // Cargar empleados exclusivamente desde la tabla `public.empleados` (o respaldo local aislado sin conexión)
+      const employeesRes = await loadEmployeesBySchool(user, {
+        isForeignSupportMode: false,
+      });
+      const hasRemoteOrLocalEmployees = Object.values(
+        employeesRes.employeesBySchool
+      ).some((list) => list.length > 0);
+      const hasMigratedEmployees = Object.values(migratedEmployees).some(
+        (list) => list.length > 0
+      );
+
+      let resolvedEmployees = employeesRes.employeesBySchool;
+      if (!hasRemoteOrLocalEmployees && hasMigratedEmployees) {
+        resolvedEmployees = migratedEmployees;
+        if (employeesRes.source === 'supabase') {
+          void syncDemoEmployeesBatch({
+            authUser: user,
+            employeesBySchool: migratedEmployees,
+            isForeignSupportMode: false,
+          });
+        }
+      }
+
+      const cleanState = stripEmployeesFromPersistedAppState(loaded.state);
       hydratedUserIdRef.current = user.id;
       skipNextSyncRef.current = true;
-      setState(loaded.state);
+      setEmployeesBySchool(resolvedEmployees);
+      setState(cleanState);
       // Registrar o actualizar el usuario y sus centros en el directorio global
       const syncedConfig = syncUserIntoGlobalConfig(
         configForSync,
         user,
-        loaded.state
+        cleanState
       );
       globalConfigRef.current = syncedConfig;
       setGlobalConfig(syncedConfig);
@@ -242,8 +313,10 @@ export default function App() {
           cloudSaverRef.current.cancel();
           hydratedUserIdRef.current = null;
           adminOwnStateRef.current = null;
+          adminOwnEmployeesRef.current = null;
           setSupportSession(null);
           setAuthUser(null);
+          setEmployeesBySchool({});
           setState(null);
         }
       },
@@ -263,15 +336,20 @@ export default function App() {
     };
   }, []);
 
-  // Salvaguarda estricta de ruta: usuarios estándar nunca pueden permanecer en el módulo 'admin'
+  // Salvaguarda estricta de ruta (RBAC): usuarios estándar nunca pueden permanecer en 'admin' ni 'schools'
   useEffect(() => {
-    if (activeModule === 'admin' && authUser?.role !== 'admin') {
+    if (!authUser) return;
+    if (
+      (activeModule === 'admin' || activeModule === 'schools') &&
+      !canAccessModule(activeModule, authUser, supportSession)
+    ) {
       setActiveModule('planner');
     }
-  }, [activeModule, authUser?.role]);
+  }, [activeModule, authUser, supportSession]);
 
   // Persistencia automática en Supabase (`user_data`) + caché en localStorage
-  // En Modo Soporte guarda los cambios directamente en la base de datos del usuario inspeccionado
+  // En Modo Soporte guarda los cambios en la cuenta inspeccionada PRESERVANDO intactos
+  // los datos privados de Empleados del titular (RGPD).
   useEffect(() => {
     if (!authUser || !state) return;
     const effectiveOwnerId = supportSession?.targetUserId ?? authUser.id;
@@ -280,7 +358,11 @@ export default function App() {
       skipNextSyncRef.current = false;
       return;
     }
-    cloudSaverRef.current.schedule(effectiveOwnerId, state);
+    const isForeignSupport = isForeignSupportSession(authUser, supportSession);
+    const stateToPersist = isForeignSupport
+      ? mergeStateWithStoredOwnerEmployees(effectiveOwnerId, state)
+      : state;
+    cloudSaverRef.current.schedule(effectiveOwnerId, stateToPersist);
 
     // Mantener actualizado el resumen de centros del usuario en el directorio global
     const nextSchools = extractSchoolSummaries(state);
@@ -304,7 +386,10 @@ export default function App() {
   }, [authUser, state, supportSession]);
 
   const handleSelectModuleSafe = (module: ModuleId) => {
-    if (module === 'admin' && authUser?.role !== 'admin') {
+    if (
+      (module === 'admin' || module === 'schools') &&
+      !canAccessModule(module, authUser, supportSession)
+    ) {
       return;
     }
     setActiveModule(module);
@@ -313,8 +398,10 @@ export default function App() {
   const handleAuthenticated = (user: AuthUser) => {
     hydratedUserIdRef.current = null;
     adminOwnStateRef.current = null;
+    adminOwnEmployeesRef.current = null;
     setSupportSession(null);
     setAuthUser(user);
+    setEmployeesBySchool({});
     setState(null);
     setActiveModule('planner');
     const now = new Date();
@@ -328,9 +415,11 @@ export default function App() {
     await cloudSaverRef.current.flush();
     hydratedUserIdRef.current = null;
     adminOwnStateRef.current = null;
+    adminOwnEmployeesRef.current = null;
     setSupportSession(null);
     await authService.logout();
     setAuthUser(null);
+    setEmployeesBySchool({});
     setState(null);
     setActiveModule('planner');
     setMobileMenuOpen(false);
@@ -389,6 +478,18 @@ export default function App() {
     return set;
   }, [activeSchool, state]);
 
+  // Mapa efectivo de días no lectivos del colegio activo (Calendario Escolar Nacional España + manuales - excepciones lectivas)
+  const effectiveHolidaysByDate = useMemo<Record<string, HolidayEntry>>(() => {
+    if (!activeSchool) return {};
+    const currentYear = new Date().getFullYear();
+    return resolveSchoolHolidaysForYears(activeSchool, [
+      viewYear - 1,
+      viewYear,
+      viewYear + 1,
+      currentYear,
+    ]);
+  }, [activeSchool, viewYear]);
+
   const handleChangeMonth = (
     nextYear: number,
     nextMonth: number,
@@ -446,14 +547,32 @@ export default function App() {
     }));
   };
 
-  // Handlers de Empleados, faltas, citas médicas y justificantes (asociados al colegio activo + Audit Log)
+  // Handlers de Empleados, faltas, citas médicas y justificantes
+  // Sincronizan directamente con `public.empleados` (Supabase RLS por `auth.uid()`)
+  // y permanecen completamente bloqueados en Modo Soporte Remoto por RGPD.
   const handleSaveEmployee = (employee: Employee, isEdit: boolean) => {
-    updateActiveSchool((school, prev) => {
-      const currentList = school.employees ?? [];
+    if (!authUser || !activeSchool || isForeignSupportSession(authUser, supportSession)) {
+      return;
+    }
+    const schoolId = activeSchool.id;
+
+    setEmployeesBySchool((prevMap) => {
+      const currentList = prevMap[schoolId] ?? [];
       const nextList = isEdit
         ? currentList.map((e) => (e.id === employee.id ? employee : e))
         : [...currentList, employee];
+      return { ...prevMap, [schoolId]: nextList };
+    });
 
+    // Sincronización directa con tabla `public.empleados` (+ respaldo local aislado)
+    void upsertEmployeeRecord({
+      authUser,
+      schoolId,
+      employee,
+      isForeignSupportMode: false,
+    });
+
+    updateActiveSchool((school, prev) => {
       const details: string[] = [
         `Categoría laboral: ${employee.category}`,
         `Fecha de alta: ${employee.hireDate}`,
@@ -481,18 +600,34 @@ export default function App() {
 
       return {
         ...school,
-        employees: nextList,
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
   };
 
   const handleDeleteEmployee = (employeeId: string) => {
-    updateActiveSchool((school, prev) => {
-      const currentList = school.employees ?? [];
-      const target = currentList.find((e) => e.id === employeeId);
-      if (!target) return school;
+    if (!authUser || !activeSchool || isForeignSupportSession(authUser, supportSession)) {
+      return;
+    }
+    const schoolId = activeSchool.id;
+    const currentList = employeesBySchool[schoolId] ?? [];
+    const target = currentList.find((e) => e.id === employeeId);
+    if (!target) return;
 
+    setEmployeesBySchool((prevMap) => ({
+      ...prevMap,
+      [schoolId]: (prevMap[schoolId] ?? []).filter((e) => e.id !== employeeId),
+    }));
+
+    // Eliminación directa en tabla `public.empleados` (+ respaldo local aislado)
+    void deleteEmployeeRecord({
+      authUser,
+      schoolId,
+      employeeId,
+      isForeignSupportMode: false,
+    });
+
+    updateActiveSchool((school, prev) => {
       const entry = createAuditEntry({
         author: prev.currentUser,
         schoolId: school.id,
@@ -508,7 +643,6 @@ export default function App() {
 
       return {
         ...school,
-        employees: currentList.filter((e) => e.id !== employeeId),
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
@@ -519,19 +653,37 @@ export default function App() {
     incident: EmployeeIncident,
     isEdit: boolean
   ) => {
+    if (!authUser || !activeSchool || isForeignSupportSession(authUser, supportSession)) {
+      return;
+    }
+    const schoolId = activeSchool.id;
+    const currentList = employeesBySchool[schoolId] ?? [];
+    const target = currentList.find((e) => e.id === employeeId);
+    if (!target) return;
+
+    const updatedEmployee: Employee = {
+      ...target,
+      incidents: isEdit
+        ? target.incidents.map((i) => (i.id === incident.id ? incident : i))
+        : [incident, ...target.incidents],
+    };
+
+    setEmployeesBySchool((prevMap) => ({
+      ...prevMap,
+      [schoolId]: (prevMap[schoolId] ?? []).map((emp) =>
+        emp.id === employeeId ? updatedEmployee : emp
+      ),
+    }));
+
+    // Sincronización directa de incidencias y justificantes en `public.empleados`
+    void upsertEmployeeRecord({
+      authUser,
+      schoolId,
+      employee: updatedEmployee,
+      isForeignSupportMode: false,
+    });
+
     updateActiveSchool((school, prev) => {
-      const currentList = school.employees ?? [];
-      const target = currentList.find((e) => e.id === employeeId);
-      if (!target) return school;
-
-      const nextList = currentList.map((emp) => {
-        if (emp.id !== employeeId) return emp;
-        const nextIncidents = isEdit
-          ? emp.incidents.map((i) => (i.id === incident.id ? incident : i))
-          : [incident, ...emp.incidents];
-        return { ...emp, incidents: nextIncidents };
-      });
-
       const dateText =
         incident.endDate && incident.endDate !== incident.startDate
           ? `${incident.startDate} a ${incident.endDate}`
@@ -562,7 +714,6 @@ export default function App() {
 
       return {
         ...school,
-        employees: nextList,
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
@@ -572,21 +723,36 @@ export default function App() {
     employeeId: string,
     incidentId: string
   ) => {
+    if (!authUser || !activeSchool || isForeignSupportSession(authUser, supportSession)) {
+      return;
+    }
+    const schoolId = activeSchool.id;
+    const currentList = employeesBySchool[schoolId] ?? [];
+    const target = currentList.find((e) => e.id === employeeId);
+    const targetInc = target?.incidents.find((i) => i.id === incidentId);
+    if (!target || !targetInc) return;
+
+    const updatedEmployee: Employee = {
+      ...target,
+      incidents: target.incidents.filter((i) => i.id !== incidentId),
+    };
+
+    setEmployeesBySchool((prevMap) => ({
+      ...prevMap,
+      [schoolId]: (prevMap[schoolId] ?? []).map((emp) =>
+        emp.id === employeeId ? updatedEmployee : emp
+      ),
+    }));
+
+    // Sincronización directa de eliminación de incidencia en `public.empleados`
+    void upsertEmployeeRecord({
+      authUser,
+      schoolId,
+      employee: updatedEmployee,
+      isForeignSupportMode: false,
+    });
+
     updateActiveSchool((school, prev) => {
-      const currentList = school.employees ?? [];
-      const target = currentList.find((e) => e.id === employeeId);
-      const targetInc = target?.incidents.find((i) => i.id === incidentId);
-      if (!target || !targetInc) return school;
-
-      const nextList = currentList.map((emp) =>
-        emp.id === employeeId
-          ? {
-              ...emp,
-              incidents: emp.incidents.filter((i) => i.id !== incidentId),
-            }
-          : emp
-      );
-
       const entry = createAuditEntry({
         author: prev.currentUser,
         schoolId: school.id,
@@ -599,13 +765,13 @@ export default function App() {
 
       return {
         ...school,
-        employees: nextList,
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
   };
 
   const handleUpdateSchoolYearWorkingDays = (days: number) => {
+    if (isForeignSupportSession(authUser, supportSession)) return;
     updateActiveSchool((school, prev) => {
       const entry = createAuditEntry({
         author: prev.currentUser,
@@ -700,6 +866,11 @@ export default function App() {
         };
       }
 
+      // Los usuarios estándar no pueden crear múltiples colegios adicionales
+      if (authUser?.role !== 'admin' && prev.schools.length > 0) {
+        return prev;
+      }
+
       const newId = `school-${Date.now()}`;
       const creationEntry = createAuditEntry({
         author: prev.currentUser,
@@ -708,7 +879,7 @@ export default function App() {
         scope: 'planner',
         action: 'create',
         entityName: `Centro escolar · ${data.name}`,
-        summary: `Alta de nuevo centro (${data.city} · Cód. ${data.code} · ${data.infantil + data.primaria1 + data.primaria2} comensales).`,
+        summary: `Alta de nuevo centro (${data.city} · Cód. ${data.code} · ${data.infantil + data.primaria1 + data.primaria2} comensales) con Calendario Escolar Nacional de España precargado.`,
       });
       const initialLogs = [creationEntry];
       if (data.menuTemplate) {
@@ -741,6 +912,7 @@ export default function App() {
         usesCustomCatalog: false,
         menusByDate: {},
         holidaysByDate: {},
+        calendarConfig: createDefaultSchoolCalendarConfig(),
         rules: syncCostRuleBudget(
           structuredClone(
             globalConfig.masterCatalog.rules.length > 0
@@ -808,11 +980,33 @@ export default function App() {
   };
 
   const handleGoToSchoolsTemplate = () => {
+    if (authUser?.role !== 'admin') {
+      setIsMySchoolModalOpen(true);
+      return;
+    }
     setActiveModule('schools');
     setEditActiveSchoolSignal((n) => n + 1);
   };
 
   const handleDeleteSchool = (schoolId: string) => {
+    if (authUser?.role !== 'admin') return;
+    if (
+      state &&
+      state.schools.length > 1 &&
+      !isForeignSupportSession(authUser, supportSession)
+    ) {
+      setEmployeesBySchool((prevMap) => {
+        if (!(schoolId in prevMap)) return prevMap;
+        const nextMap = { ...prevMap };
+        delete nextMap[schoolId];
+        return nextMap;
+      });
+      void deleteSchoolEmployeesRecords({
+        authUser,
+        schoolId,
+        isForeignSupportMode: false,
+      });
+    }
     updateState((prev) => {
       if (prev.schools.length <= 1) return prev;
       const remaining = prev.schools.filter((s) => s.id !== schoolId);
@@ -1170,14 +1364,26 @@ export default function App() {
 
   // Handlers de Reglas Normativas del colegio activo
   const handleUpdateRule = (rule: RegulatoryRule) => {
-    updateActiveSchool((school) => ({
-      ...school,
-      maxDailyBudget:
-        rule.kind === 'max_average_cost' && rule.maxCostEuro !== undefined
-          ? rule.maxCostEuro
-          : school.maxDailyBudget,
-      rules: school.rules.map((r) => (r.id === rule.id ? rule : r)),
-    }));
+    updateActiveSchool((school, prev) => {
+      const entry = createAuditEntry({
+        author: prev.currentUser,
+        schoolId: school.id,
+        schoolName: school.name,
+        scope: 'rules',
+        action: 'update',
+        entityName: rule.name,
+        summary: `Regla normativa actualizada (${rule.enabled ? 'activa' : 'desactivada'}).`,
+      });
+      return {
+        ...school,
+        maxDailyBudget:
+          rule.kind === 'max_average_cost' && rule.maxCostEuro !== undefined
+            ? rule.maxCostEuro
+            : school.maxDailyBudget,
+        rules: school.rules.map((r) => (r.id === rule.id ? rule : r)),
+        auditLogs: appendAuditLog(school.auditLogs, entry),
+      };
+    });
   };
 
   const handleAddRule = (rule: RegulatoryRule) => {
@@ -1309,7 +1515,7 @@ export default function App() {
     });
   };
 
-  // Handlers de Planificador por fecha real YYYY-MM-DD + Días Festivos por colegio
+  // Handlers de Planificador por fecha real YYYY-MM-DD + Días Festivos y Calendario Escolar Nacional por colegio
   const handleUpdateDateSlot = (
     dateKey: string,
     slot: keyof DayMenu,
@@ -1317,6 +1523,11 @@ export default function App() {
     dayFullLabel: string
   ) => {
     updateActiveSchool((school, prev) => {
+      // Impedir asignar platos por error en días festivos nacionales, vacaciones o festivos locales
+      if (resolveSchoolHolidayForDate(school, dateKey)) {
+        return school;
+      }
+
       const currentDay: DayMenu = school.menusByDate[dateKey] ?? {
         primeroId: null,
         segundoId: null,
@@ -1384,15 +1595,29 @@ export default function App() {
       // Al marcar festivo se elimina automáticamente el menú de esa fecha
       delete nextMenusByDate[dateKey];
 
-      const nextHolidaysByDate = {
-        ...(school.holidaysByDate ?? {}),
-        [dateKey]: holidayEntry,
+      const manualEntry: HolidayEntry = {
+        ...holidayEntry,
+        source: holidayEntry.source ?? 'manual',
       };
 
-      const label = holidayEntry.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO';
+      const nextHolidaysByDate = {
+        ...(school.holidaysByDate ?? {}),
+        [dateKey]: manualEntry,
+      };
+
+      // Si esa fecha estaba anulada como día lectivo, retirarla de las excepciones
+      const normCal = normalizeSchoolCalendarConfig(school.calendarConfig);
+      const nextCalendarConfig: SchoolCalendarConfig = {
+        ...normCal,
+        workingDayOverrides: (normCal.workingDayOverrides ?? []).filter(
+          (k) => k !== dateKey
+        ),
+      };
+
+      const label = getHolidayDisplayMeta(manualEntry).badgeLabel;
       const details: string[] = [];
-      if (holidayEntry.reason) {
-        details.push(`Motivo: ${holidayEntry.reason}`);
+      if (manualEntry.reason) {
+        details.push(`Motivo: ${manualEntry.reason}`);
       }
       if (hadMenu) {
         details.push('Menú previamente asignado eliminado automáticamente');
@@ -1413,6 +1638,7 @@ export default function App() {
         ...school,
         menusByDate: nextMenusByDate,
         holidaysByDate: nextHolidaysByDate,
+        calendarConfig: nextCalendarConfig,
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
@@ -1420,9 +1646,44 @@ export default function App() {
 
   const handleRemoveHoliday = (dateKey: string, dayFullLabel: string) => {
     updateActiveSchool((school, prev) => {
-      if (!school.holidaysByDate?.[dateKey]) return school;
-      const nextHolidaysByDate = { ...school.holidaysByDate };
-      delete nextHolidaysByDate[dateKey];
+      const effectiveBefore = resolveSchoolHolidayForDate(school, dateKey);
+      if (!effectiveBefore) return school;
+
+      const nextHolidaysByDate = { ...(school.holidaysByDate ?? {}) };
+      const hadManual = Boolean(nextHolidaysByDate[dateKey]);
+      if (hadManual) {
+        delete nextHolidaysByDate[dateKey];
+      }
+
+      const normCal = normalizeSchoolCalendarConfig(school.calendarConfig);
+      // Comprobar si existe un festivo/vacación automático en esa fecha para registrar la excepción lectiva
+      const autoOnDate = normCal.spanishNationalEnabled
+        ? resolveSchoolHolidayForDate(
+            {
+              holidaysByDate: {},
+              calendarConfig: { ...normCal, workingDayOverrides: [] },
+            },
+            dateKey
+          )
+        : undefined;
+
+      const nextOverrides = new Set(normCal.workingDayOverrides ?? []);
+      if (autoOnDate) {
+        nextOverrides.add(dateKey);
+      }
+
+      const nextCalendarConfig: SchoolCalendarConfig = {
+        ...normCal,
+        workingDayOverrides: Array.from(nextOverrides).sort(),
+      };
+
+      const beforeMeta = getHolidayDisplayMeta(effectiveBefore);
+      const details: string[] = [];
+      if (autoOnDate) {
+        details.push(
+          `Excepción guardada para ${school.name} sobre ${beforeMeta.badgeLabel}${effectiveBefore.reason ? ` (${effectiveBefore.reason})` : ''}`
+        );
+      }
 
       const entry = createAuditEntry({
         author: prev.currentUser,
@@ -1431,12 +1692,16 @@ export default function App() {
         scope: 'planner',
         action: 'update',
         entityName: `${dayFullLabel} (${dateKey})`,
-        summary: 'Festivo retirado (día restaurado como lectivo)',
+        summary: autoOnDate
+          ? 'Festivo/vacación automático anulado (convertido en día lectivo)'
+          : 'Festivo retirado (día restaurado como lectivo)',
+        details: details.length > 0 ? details : undefined,
       });
 
       return {
         ...school,
         holidaysByDate: nextHolidaysByDate,
+        calendarConfig: nextCalendarConfig,
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
@@ -1456,9 +1721,12 @@ export default function App() {
           ? school.customIngredients
           : prev.sharedIngredients;
 
+      const weekYears = Array.from(new Set(weekInfo.days.map((d) => d.year)));
+      const resolvedHolidays = resolveSchoolHolidaysForYears(school, weekYears);
+
       const holidayDays: Partial<Record<DayOfWeek, HolidayEntry>> = {};
       for (const dayInfo of weekInfo.days) {
-        const h = school.holidaysByDate?.[dayInfo.dateKey];
+        const h = resolvedHolidays[dayInfo.dateKey];
         if (h) holidayDays[dayInfo.dayOfWeek] = h;
       }
 
@@ -1477,9 +1745,11 @@ export default function App() {
       const recipesMap = new Map(effectiveRecipes.map((r) => [r.id, r.name]));
 
       const details = weekInfo.days.map((dayInfo) => {
-        if (holidayDays[dayInfo.dayOfWeek]) {
+        const h = holidayDays[dayInfo.dayOfWeek];
+        if (h) {
           delete nextMenusByDate[dayInfo.dateKey];
-          return `${dayInfo.shortDateLabel}: ${holidayDays[dayInfo.dayOfWeek]?.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO'}`;
+          const meta = getHolidayDisplayMeta(h);
+          return `${dayInfo.shortDateLabel}: ${meta.badgeLabel}${h.reason ? ` (${h.reason})` : ''}`;
         }
         const d = result.week.days[dayInfo.dayOfWeek];
         nextMenusByDate[dayInfo.dateKey] = { ...d };
@@ -1538,10 +1808,15 @@ export default function App() {
   };
 
   const handleClearAuditLogs = () => {
+    if (isForeignSupportSession(authUser, supportSession)) return;
     updateActiveSchool((school) => ({ ...school, auditLogs: [] }));
   };
 
   const handleQuickConfigureSchool = () => {
+    if (authUser?.role !== 'admin') {
+      setIsMySchoolModalOpen(true);
+      return;
+    }
     setActiveModule('schools');
     setSchoolModalSignal((prev) => prev + 1);
   };
@@ -1565,6 +1840,7 @@ export default function App() {
         usesCustomCatalog: false,
         menusByDate: {},
         holidaysByDate: {},
+        calendarConfig: createDefaultSchoolCalendarConfig(),
         rules: structuredClone(
           globalConfig.masterCatalog.rules.length > 0
             ? globalConfig.masterCatalog.rules
@@ -1584,6 +1860,10 @@ export default function App() {
 
   const handleConfirmLoadDemoData = () => {
     if (!authUser) return;
+    if (isForeignSupportSession(authUser, supportSession)) {
+      setIsDemoDialogOpen(false);
+      return;
+    }
     const demoOwner: AuthUser = supportSession
       ? {
           id: supportSession.targetUserId,
@@ -1596,7 +1876,19 @@ export default function App() {
         }
       : authUser;
     const demoState = loadDemoDataForUser(demoOwner, globalConfig.masterCatalog);
-    setState(demoState);
+    const demoEmployeesBySchool: Record<string, Employee[]> = {};
+    for (const school of demoState.schools) {
+      if (Array.isArray(school.employees) && school.employees.length > 0) {
+        demoEmployeesBySchool[school.id] = school.employees;
+      }
+    }
+    setEmployeesBySchool(demoEmployeesBySchool);
+    void syncDemoEmployeesBatch({
+      authUser: demoOwner,
+      employeesBySchool: demoEmployeesBySchool,
+      isForeignSupportMode: false,
+    });
+    setState(stripEmployeesFromPersistedAppState(demoState));
     const now = new Date();
     setViewYear(now.getFullYear());
     setViewMonth(now.getMonth());
@@ -1680,6 +1972,7 @@ export default function App() {
     if (!target || target.isBaseAdmin) return;
     try {
       window.localStorage.removeItem(getUserDatabaseKey(userId));
+      window.localStorage.removeItem(getLocalEmployeesBackupKey(userId));
     } catch {
       // Silenciar error de acceso a almacenamiento
     }
@@ -1758,19 +2051,48 @@ export default function App() {
     schoolId?: string
   ) => {
     if (authUser?.role !== 'admin') return;
+
+    // Si el Superadmin elige su propio centro, salir de soporte (si estaba activo) o seleccionarlo directamente
+    if (targetUser.id === authUser.id) {
+      if (supportSession) {
+        await handleExitSupportMode();
+      }
+      if (schoolId) {
+        handleSelectSchool(schoolId);
+      }
+      setActiveModule('planner');
+      return;
+    }
+
     await cloudSaverRef.current.flush();
 
     if (!supportSession && state) {
       adminOwnStateRef.current = state;
+      adminOwnEmployeesRef.current = employeesBySchool;
+      supportReturnModuleRef.current =
+        activeModule === 'admin' ? 'admin' : 'schools';
     }
 
-    const targetWorkspace = loadTargetUserWorkspaceLocal(targetUser);
+    // RGPD estricto:
+    // 1. NO se realiza ninguna consulta a `public.empleados` ni al respaldo local de empleados del titular.
+    // 2. Se vacía en memoria `employeesBySchool` y se eliminan logs de ámbito 'employees'.
+    const rawTargetWorkspace = loadTargetUserWorkspaceLocal(
+      targetUser,
+      undefined,
+      { stripEmployeesForRgpd: true }
+    );
+    const targetWorkspace = stripEmployeesForRemoteSupport(rawTargetWorkspace);
     const chosenSchoolId =
       schoolId && targetWorkspace.schools.some((s) => s.id === schoolId)
         ? schoolId
         : targetWorkspace.activeSchoolId ||
           targetWorkspace.schools[0]?.id ||
           '';
+
+    const chosenSchoolName =
+      targetWorkspace.schools.find((s) => s.id === chosenSchoolId)?.name ||
+      targetUser.schools[0]?.name ||
+      targetUser.fullName;
 
     const hydratedTarget: AppStateData = {
       ...targetWorkspace,
@@ -1779,6 +2101,7 @@ export default function App() {
 
     hydratedUserIdRef.current = targetUser.id;
     skipNextSyncRef.current = true;
+    setEmployeesBySchool({});
     setSupportSession({
       targetUserId: targetUser.id,
       targetUserName: targetUser.fullName,
@@ -1790,8 +2113,8 @@ export default function App() {
 
     persistGlobalConfig(globalConfigRef.current, {
       action: 'update',
-      entityName: `Modo Soporte · ${targetUser.email}`,
-      summary: `Superadministrador entró en modo soporte técnico en la cuenta de ${targetUser.fullName}.`,
+      entityName: `Modo Soporte Remoto · ${chosenSchoolName}`,
+      summary: `Superadministrador entró en modo soporte remoto en «${chosenSchoolName}» (${targetUser.email}) con bloqueo RGPD de Empleados activo.`,
     });
   };
 
@@ -1801,23 +2124,34 @@ export default function App() {
 
     const exitedEmail = supportSession.targetUserEmail;
     const restoredAdminState = adminOwnStateRef.current;
+    const restoredAdminEmployees = adminOwnEmployeesRef.current;
+    const returnModule = supportReturnModuleRef.current || 'schools';
     adminOwnStateRef.current = null;
+    adminOwnEmployeesRef.current = null;
     setSupportSession(null);
 
     if (restoredAdminState) {
       hydratedUserIdRef.current = authUser.id;
       skipNextSyncRef.current = true;
       setState(restoredAdminState);
+      if (restoredAdminEmployees) {
+        setEmployeesBySchool(restoredAdminEmployees);
+      } else {
+        const ownEmp = await loadEmployeesBySchool(authUser, {
+          isForeignSupportMode: false,
+        });
+        setEmployeesBySchool(ownEmp.employeesBySchool);
+      }
     } else {
       await hydrateUserWorkspace(authUser, globalConfigRef.current);
     }
 
-    setActiveModule('admin');
+    setActiveModule(returnModule);
 
     persistGlobalConfig(globalConfigRef.current, {
       action: 'update',
       entityName: `Fin Modo Soporte · ${exitedEmail}`,
-      summary: `Superadministrador cerró la sesión de soporte técnico de ${exitedEmail} y volvió a su panel.`,
+      summary: `Superadministrador cerró la sesión de soporte remoto de ${exitedEmail} y volvió a su espacio.`,
     });
   };
 
@@ -1902,6 +2236,7 @@ export default function App() {
   }
 
   const isAdmin = authUser.role === 'admin';
+  const isForeignSupportMode = isForeignSupportSession(authUser, supportSession);
   const enforceFeatureFlags = !isAdmin || Boolean(supportSession);
   const allowDeliveryNoteAI = enforceFeatureFlags
     ? globalConfig.featureFlags.deliveryNoteAI
@@ -1919,6 +2254,17 @@ export default function App() {
         ? globalConfig.masterCatalog.rules
         : INITIAL_RULES
       ).filter((r) => r.enabled).length;
+
+  const visibleAuditLogs = activeSchool
+    ? isForeignSupportMode
+      ? activeSchool.auditLogs.filter((entry) => entry.scope !== 'employees')
+      : activeSchool.auditLogs
+    : [];
+
+  const globalSchoolsCount = globalConfig.users.reduce(
+    (sum, u) => sum + Math.max(u.schools?.length ?? 0, 1),
+    0
+  );
 
   const showOnboardingCard = isWorkspaceEmpty(state);
 
@@ -1950,6 +2296,11 @@ export default function App() {
     globalConfig.branding.announcementEnabled &&
     globalConfig.branding.announcementMessage.trim().length > 0;
 
+  const activeSchoolEmployees =
+    !activeSchool || isForeignSupportMode
+      ? []
+      : (employeesBySchool[activeSchool.id] ?? []);
+
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
       <Sidebar
@@ -1959,42 +2310,52 @@ export default function App() {
         activeSchool={activeSchool}
         onSelectSchool={handleSelectSchool}
         onQuickConfigureSchool={handleQuickConfigureSchool}
+        onOpenMySchoolSettings={() => setIsMySchoolModalOpen(true)}
         onRequestLoadDemo={() => setIsDemoDialogOpen(true)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         authUser={authUser}
         onLogout={handleLogout}
         branding={globalConfig.branding}
+        isForeignSupportMode={isForeignSupportMode}
         counts={{
           schools: state.schools.length,
-          employees: activeSchool?.employees?.length ?? 0,
+          globalSchools: globalSchoolsCount,
+          employees: activeSchoolEmployees.length,
           ingredients: activeIngredients.length,
           recipes: activeRecipes.length,
           activeRules: activeRulesCount,
-          auditLogs: activeSchool?.auditLogs.length ?? 0,
+          auditLogs: visibleAuditLogs.length,
           managedUsers: globalConfig.users.length,
         }}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Banner fijo superior de Modo Soporte Técnico */}
+        {/* Banner fijo superior de Modo Soporte Remoto */}
         {supportSession && (
           <div
             data-testid="support-mode-banner"
             role="status"
             className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-amber-400 bg-amber-100 px-4 py-2.5 text-xs text-amber-950 lg:px-8"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <LifeBuoy
                 className="h-4 w-4 text-amber-900 shrink-0"
                 aria-hidden="true"
               />
-              <span className="font-semibold">Modo Soporte Técnico activo:</span>
-              <span className="truncate">
-                Inspeccionando el espacio de{' '}
-                <strong>{supportSession.targetUserName}</strong> (
-                {supportSession.targetUserEmail}). Los cambios se guardarán en su centro.
+              <span className="font-bold">
+                Modo Soporte Remoto: editando{' '}
+                {activeSchool?.name || supportSession.targetUserName}
               </span>
+              <span className="text-amber-900/90 truncate">
+                ({supportSession.targetUserName} · {supportSession.targetUserEmail})
+              </span>
+              {isForeignSupportMode && (
+                <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  RGPD: Empleados restringido
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -2042,7 +2403,18 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-500 shrink-0">
+          <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0">
+            {!isAdmin && (
+              <button
+                type="button"
+                data-testid="header-my-school-settings-btn"
+                onClick={() => setIsMySchoolModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-700/50 hover:bg-emerald-50/50 hover:text-emerald-950 whitespace-nowrap"
+              >
+                <Settings className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <span>Ajustes de mi centro</span>
+              </button>
+            )}
             <span className="hidden sm:inline whitespace-nowrap">
               {isAdmin ? 'Superadmin:' : 'Sesión:'}{' '}
               <strong className="font-medium text-slate-800">
@@ -2089,7 +2461,7 @@ export default function App() {
                   key={activeSchool.id}
                   school={activeSchool}
                   menusByDate={activeSchool.menusByDate}
-                  holidaysByDate={activeSchool.holidaysByDate ?? {}}
+                  holidaysByDate={effectiveHolidaysByDate}
                   recipes={activeRecipes}
                   ingredients={activeIngredients}
                   rules={activeSchool.rules}
@@ -2112,7 +2484,7 @@ export default function App() {
             </div>
           )}
 
-          {activeModule === 'schools' && (
+          {activeModule === 'schools' && isAdmin && (
             <SchoolsView
               schools={state.schools}
               activeSchoolId={activeSchool?.id ?? null}
@@ -2120,7 +2492,14 @@ export default function App() {
               ingredients={activeIngredients}
               autoOpenModalSignal={schoolModalSignal}
               openEditActiveSchoolSignal={editActiveSchoolSignal}
+              currentAuthUser={authUser}
+              globalUsers={globalConfig.users}
+              supportSession={supportSession}
               onSelectSchool={handleSelectSchool}
+              onEnterSupportMode={(u, schoolId) =>
+                void handleEnterSupportMode(u, schoolId)
+              }
+              onExitSupportMode={() => void handleExitSupportMode()}
               onSaveSchool={handleSaveSchool}
               onDeleteSchool={handleDeleteSchool}
               onCloneCatalogForSchool={handleCloneCatalogForSchool}
@@ -2129,10 +2508,45 @@ export default function App() {
           )}
 
           {activeModule === 'employees' &&
-            (activeSchool ? (
+            (isForeignSupportMode ? (
+              <section
+                data-testid="rgpd-employees-blocked-card"
+                role="alert"
+                className="mx-auto max-w-2xl rounded-xl border border-rose-200 bg-white p-8 text-center shadow-xs"
+              >
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700">
+                  <ShieldAlert className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h1 className="mt-4 font-display text-lg font-bold text-slate-900">
+                  Acceso restringido por RGPD
+                </h1>
+                <p className="mt-2 text-sm text-slate-700">
+                  {RGPD_EMPLOYEES_BLOCKED_MESSAGE}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">
+                  En Modo Soporte Remoto, los datos de personal de cocina y comedor (nombres, DNI, teléfonos, faltas, citas médicas y justificantes) se omiten por completo y permanecen intactos en la cuenta del titular.
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule('planner')}
+                    className="rounded-md bg-emerald-900 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                  >
+                    Volver al Planificador de menús
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExitSupportMode()}
+                    className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Salir del modo soporte
+                  </button>
+                </div>
+              </section>
+            ) : activeSchool ? (
               <EmployeesView
                 key={activeSchool.id}
-                school={activeSchool}
+                school={{ ...activeSchool, employees: activeSchoolEmployees }}
                 onSaveEmployee={handleSaveEmployee}
                 onDeleteEmployee={handleDeleteEmployee}
                 onSaveIncident={handleSaveEmployeeIncident}
@@ -2194,7 +2608,7 @@ export default function App() {
               <ProcurementView
                 school={activeSchool}
                 menusByDate={activeSchool.menusByDate}
-                holidaysByDate={activeSchool.holidaysByDate ?? {}}
+                holidaysByDate={effectiveHolidaysByDate}
                 recipes={activeRecipes}
                 ingredients={activeIngredients}
                 rules={activeSchool.rules}
@@ -2219,7 +2633,7 @@ export default function App() {
             (activeSchool ? (
               <AuditLogView
                 schoolName={activeSchool.name}
-                logs={activeSchool.auditLogs}
+                logs={visibleAuditLogs}
                 onClearLogs={handleClearAuditLogs}
               />
             ) : (
@@ -2246,8 +2660,16 @@ export default function App() {
         </main>
       </div>
 
+      {/* Modal de ajustes del centro propio para usuarios estándar */}
+      <MySchoolSettingsModal
+        open={isMySchoolModalOpen}
+        school={activeSchool}
+        onClose={() => setIsMySchoolModalOpen(false)}
+        onSave={handleSaveSchool}
+      />
+
       {/* Diálogo modal de confirmación para cargar datos de demostración en esta cuenta */}
-      {isDemoDialogOpen && (
+      {isDemoDialogOpen && !isForeignSupportMode && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"

@@ -1,12 +1,10 @@
 import {
   CheckCircle2,
-  FileOutput,
+  ChevronRight,
   LayoutTemplate,
-  Pencil,
+  ListPlus,
   Plus,
   Search,
-  Sparkles,
-  Thermometer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -32,6 +30,7 @@ import {
   getRecipeAllergens,
 } from '../utils/calculations';
 import { BulkRecipeImportModal } from './BulkRecipeImportModal';
+import { AllergenIconImg, RecipeDetailModal } from './RecipeDetailModal';
 import { RecipeTemplateExportModal } from './RecipeTemplateExportModal';
 import { TemplateConfiguratorModal } from './TemplateConfiguratorModal';
 
@@ -89,12 +88,9 @@ export function RecipesView({
 }: RecipesViewProps) {
   const [courseFilter, setCourseFilter] = useState<'Todos' | CourseType>('Todos');
   const [search, setSearch] = useState('');
-  const [selectedRecipeId, setSelectedRecipeId] = useState<string>(
-    recipes[0]?.id ?? ''
-  );
+  const [viewingRecipeId, setViewingRecipeId] = useState<string | null>(null);
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState<boolean>(false);
   const [isTemplateConfigOpen, setIsTemplateConfigOpen] = useState<boolean>(false);
   const [exportingRecipe, setExportingRecipe] = useState<Recipe | null>(null);
@@ -156,12 +152,12 @@ export function RecipesView({
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   }, [recipes, courseFilter, search]);
 
-  const activeRecipe = useMemo(
+  const viewingRecipe = useMemo(
     () =>
-      recipes.find((r) => r.id === selectedRecipeId) ??
-      filteredRecipes[0] ??
-      null,
-    [recipes, selectedRecipeId, filteredRecipes]
+      viewingRecipeId
+        ? recipes.find((r) => r.id === viewingRecipeId) ?? null
+        : null,
+    [recipes, viewingRecipeId]
   );
 
   const openCreateModal = () => {
@@ -245,7 +241,9 @@ export function RecipesView({
     };
 
     onSaveRecipe(saved);
-    setSelectedRecipeId(saved.id);
+    if (viewingRecipeId) {
+      setViewingRecipeId(saved.id);
+    }
     setEditingRecipe(null);
   };
 
@@ -275,8 +273,8 @@ export function RecipesView({
               onClick={() => setIsBulkImportOpen(true)}
               className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-950 transition-colors hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-800 whitespace-nowrap shrink-0"
             >
-              <Sparkles className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
-              Importar lista de platos con IA
+              <ListPlus className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
+              Importar lista de platos
             </button>
           )}
           <button
@@ -359,290 +357,131 @@ export function RecipesView({
         </div>
       </div>
 
-      {/* Diseño Maestro-Detalle */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
-        {/* Lista izquierda */}
-        <div className="xl:col-span-5 overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-4 py-3 text-xs font-semibold text-slate-600">
-            Catálogo de platos ({filteredRecipes.length})
+      {/* Catálogo compacto a ancho completo */}
+      <div
+        data-testid="recipes-catalog"
+        className="overflow-hidden rounded-lg border border-slate-200 bg-white"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-semibold text-slate-600">
+          <span>Catálogo de platos ({filteredRecipes.length})</span>
+          <span className="hidden sm:inline text-[11px] font-normal text-slate-500">
+            Pulsa sobre cualquier plato para abrir su ficha técnica completa
+          </span>
+        </div>
+
+        {filteredRecipes.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">
+            No hay recetas que coincidan con el filtro.
           </div>
-          {filteredRecipes.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">
-              No hay recetas que coincidan con el filtro.
+        ) : (
+          <div>
+            {/* Cabecera de columnas (escritorio) */}
+            <div className="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_92px_132px_74px_20px] lg:grid-cols-[minmax(0,1fr)_92px_132px_148px_76px_20px] items-center gap-3 border-b border-slate-200 bg-slate-50/40 px-4 py-1.5 text-[11px] font-semibold text-slate-500">
+              <span>Plato</span>
+              <span>Categoría</span>
+              <span className="hidden lg:block">Grupo</span>
+              <span className="text-right">Alérgenos</span>
+              <span className="text-right">Coste P1</span>
+              <span aria-hidden="true" />
             </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 max-h-[680px] overflow-y-auto">
+
+            <ul className="divide-y divide-slate-100">
               {filteredRecipes.map((recipe) => {
                 const costs = calculateRecipeCostByAge(recipe, ingredientsMap);
-                const allergens = getRecipeAllergens(recipe, ingredientsMap);
-                const isSelected = activeRecipe?.id === recipe.id;
+                const rawAllergens = getRecipeAllergens(recipe, ingredientsMap);
+                const orderedAllergens = ALLERGENS.map((a) => a.id).filter(
+                  (id) => rawAllergens.includes(id)
+                );
+                const courseToneClass =
+                  recipe.course === 'Primero'
+                    ? 'text-emerald-900'
+                    : recipe.course === 'Segundo'
+                      ? 'text-slate-700'
+                      : 'text-amber-900';
 
                 return (
                   <li key={recipe.id}>
                     <button
                       type="button"
-                      onClick={() => setSelectedRecipeId(recipe.id)}
-                      className={`w-full px-4 py-3.5 text-left transition-colors ${
-                        isSelected
-                          ? 'bg-emerald-950/5'
-                          : 'hover:bg-slate-50'
-                      }`}
+                      data-testid={`recipe-row-${recipe.id}`}
+                      onClick={() => setViewingRecipeId(recipe.id)}
+                      className="group grid w-full grid-cols-[minmax(0,1fr)_auto_auto_16px] sm:grid-cols-[minmax(0,1fr)_92px_132px_74px_20px] lg:grid-cols-[minmax(0,1fr)_92px_132px_148px_76px_20px] items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-emerald-50/45 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-800"
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="font-medium text-sm text-slate-900 truncate">
-                            {recipe.name}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                            <span>{recipe.course}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{recipe.mainGroup}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{recipe.technique}</span>
-                          </div>
+                      {/* Nombre del plato */}
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium text-slate-900 group-hover:text-emerald-950">
+                          {recipe.name}
                         </div>
-                        <div className="text-right shrink-0">
-                          <div className="font-mono text-xs font-semibold tabular-nums text-emerald-900">
-                            {formatEuro(costs.primaria1)}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Prim. 1
-                          </div>
+                        <div className="sm:hidden truncate text-[11px] text-slate-500">
+                          <span className={`font-medium ${courseToneClass}`}>
+                            {recipe.course}
+                          </span>
+                          <span className="mx-1" aria-hidden="true">·</span>
+                          <span>{recipe.mainGroup}</span>
                         </div>
                       </div>
-                      {allergens.length > 0 && (
-                        <div className="mt-1.5 text-[11px] text-amber-800 truncate">
-                          Alérgenos:{' '}
-                          {allergens
-                            .map((a) => allergenLabelMap.get(a) ?? a)
-                            .join(', ')}
-                        </div>
-                      )}
+
+                      {/* Categoría (Primero / Segundo / Postre) */}
+                      <span
+                        className={`hidden sm:block truncate text-xs font-medium ${courseToneClass}`}
+                      >
+                        {recipe.course}
+                      </span>
+
+                      {/* Grupo nutricional */}
+                      <span className="hidden lg:block truncate text-xs text-slate-500">
+                        {recipe.mainGroup}
+                      </span>
+
+                      {/* Iconos pequeños de alérgenos */}
+                      <div className="flex items-center justify-end gap-1 min-w-0">
+                        {orderedAllergens.length === 0 ? (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        ) : (
+                          orderedAllergens.map((allergenId) => (
+                            <AllergenIconImg
+                              key={allergenId}
+                              allergenId={allergenId}
+                              size={17}
+                            />
+                          ))
+                        )}
+                      </div>
+
+                      {/* Coste Primaria 1 */}
+                      <span className="text-right font-mono text-xs font-semibold tabular-nums text-emerald-900 whitespace-nowrap">
+                        {formatEuro(costs.primaria1)}
+                      </span>
+
+                      {/* Indicador sutil de apertura */}
+                      <ChevronRight
+                        className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-700 justify-self-end"
+                        aria-hidden="true"
+                      />
                     </button>
                   </li>
                 );
               })}
             </ul>
-          )}
-        </div>
-
-        {/* Detalle derecho: Ficha Técnica completa */}
-        <div className="xl:col-span-7 rounded-lg border border-slate-200 bg-white">
-          {!activeRecipe ? (
-            <div className="p-10 text-center text-sm text-slate-500">
-              Selecciona una receta del catálogo o crea una nueva ficha técnica.
-            </div>
-          ) : (
-            (() => {
-              const costs = calculateRecipeCostByAge(activeRecipe, ingredientsMap);
-              const allergens = getRecipeAllergens(activeRecipe, ingredientsMap);
-              const isUsed = usedRecipeIds.has(activeRecipe.id);
-              const isDeleting = deleteConfirmId === activeRecipe.id;
-
-              return (
-                <div className="divide-y divide-slate-200">
-                  {/* Cabecera ficha */}
-                  <div className="flex flex-col gap-4 p-6 sm:flex-row sm:items-start sm:justify-between">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-slate-500">
-                        <span className="text-emerald-900 font-semibold">
-                          {activeRecipe.course}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>Grupo principal: {activeRecipe.mainGroup}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>Técnica: {activeRecipe.technique}</span>
-                      </div>
-                      <h2 className="mt-1.5 font-display text-xl font-bold text-slate-900">
-                        {activeRecipe.name}
-                      </h2>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setExportingRecipe(activeRecipe)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/80 px-3 py-1.5 text-xs font-medium text-emerald-950 hover:bg-emerald-100 whitespace-nowrap"
-                      >
-                        <FileOutput className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
-                        Exportar con mi plantilla
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(activeRecipe)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        Editar ficha
-                      </button>
-
-                      {isDeleting ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteRecipe(activeRecipe.id);
-                              setDeleteConfirmId(null);
-                            }}
-                            className="rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-700"
-                          >
-                            Confirmar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteConfirmId(null)}
-                            className="rounded-md px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-100"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteConfirmId(activeRecipe.id)}
-                          disabled={isUsed}
-                          title={
-                            isUsed
-                              ? 'Plato asignado actualmente en el calendario'
-                              : `Eliminar '${activeRecipe.name}'`
-                          }
-                          aria-label={`Eliminar '${activeRecipe.name}'`}
-                          className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-35"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Coste por ración en 3 tramos */}
-                  <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70">
-                    <div className="px-5 py-4">
-                      <div className="text-xs text-slate-500">
-                        Infantil (3–5 años)
-                      </div>
-                      <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900">
-                        {formatEuro(costs.infantil)}
-                      </div>
-                    </div>
-                    <div className="px-5 py-4">
-                      <div className="text-xs text-slate-500">
-                        Primaria 1 (6–9 años)
-                      </div>
-                      <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-900">
-                        {formatEuro(costs.primaria1)}
-                      </div>
-                    </div>
-                    <div className="px-5 py-4">
-                      <div className="text-xs text-slate-500">
-                        Primaria 2 (10–12 años)
-                      </div>
-                      <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900">
-                        {formatEuro(costs.primaria2)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Alérgenos declarados */}
-                  <div className="px-6 py-4">
-                    <div className="text-xs font-semibold text-slate-600">
-                      Alérgenos calculados automáticamente
-                    </div>
-                    <p className="mt-1 text-sm">
-                      {allergens.length === 0 ? (
-                        <span className="text-emerald-800 font-medium">
-                          Libre de los 14 alérgenos de declaración obligatoria
-                        </span>
-                      ) : (
-                        <span className="font-medium text-amber-900">
-                          {allergens
-                            .map((a) => allergenLabelMap.get(a) ?? a)
-                            .join(' · ')}
-                        </span>
-                      )}
-                    </p>
-                  </div>
-
-                  {/* Tabla de escandallo */}
-                  <div className="p-6">
-                    <h3 className="text-xs font-semibold text-slate-700 mb-3">
-                      Escandallo de ingredientes (gramos netos por ración)
-                    </h3>
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-slate-200 text-slate-500">
-                            <th className="py-2 pr-3 font-semibold">Ingrediente</th>
-                            <th className="px-2 py-2 text-right font-semibold">Infantil</th>
-                            <th className="px-2 py-2 text-right font-semibold">Prim. 1</th>
-                            <th className="px-2 py-2 text-right font-semibold">Prim. 2</th>
-                            <th className="py-2 pl-3 text-right font-semibold">Coste Prim. 1</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {activeRecipe.ingredients.map((line, idx) => {
-                            const ing = ingredientsMap.get(line.ingredientId);
-                            const netPrice = ing
-                              ? calculateNetRealPrice(ing.pricePerUnit, ing.wastePercent)
-                              : 0;
-                            const lineCostP1 = (line.grams.primaria1 / 1000) * netPrice;
-                            return (
-                              <tr key={`${line.ingredientId}-${idx}`}>
-                                <td className="py-2.5 pr-3 font-medium text-slate-800">
-                                  <span>{ing?.name ?? 'Ingrediente eliminado'}</span>
-                                  {ing?.isEstimatedPrice && (
-                                    <span className="ml-2 text-[11px] font-medium text-amber-800">
-                                      · Precio estimado
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                  {line.grams.infantil} g
-                                </td>
-                                <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-900 font-medium">
-                                  {line.grams.primaria1} g
-                                </td>
-                                <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                  {line.grams.primaria2} g
-                                </td>
-                                <td className="py-2.5 pl-3 text-right font-mono tabular-nums text-slate-700">
-                                  {formatEuro(lineCostP1)}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  {/* Pasos y Notas APPCC */}
-                  <div className="grid grid-cols-1 gap-6 p-6 md:grid-cols-2">
-                    <div>
-                      <h3 className="text-xs font-semibold text-slate-700 mb-2">
-                        Pasos de elaboración
-                      </h3>
-                      <p className="whitespace-pre-line text-sm leading-relaxed text-slate-600">
-                        {activeRecipe.steps || 'Sin pasos registrados.'}
-                      </p>
-                    </div>
-                    <div>
-                      <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-2">
-                        <Thermometer className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
-                        Control APPCC y temperaturas críticas
-                      </h3>
-                      <p className="whitespace-pre-line text-sm leading-relaxed text-slate-600">
-                        {activeRecipe.appccNotes || 'Sin observaciones APPCC.'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()
-          )}
-        </div>
+          </div>
+        )}
       </div>
+
+      {/* Modal independiente de Ficha Técnica */}
+      {viewingRecipe && (
+        <RecipeDetailModal
+          recipe={viewingRecipe}
+          ingredientsMap={ingredientsMap}
+          isUsedInMenu={usedRecipeIds.has(viewingRecipe.id)}
+          hasChildModalOpen={Boolean(
+            editingRecipe || exportingRecipe || isTemplateConfigOpen
+          )}
+          onEdit={(rec) => openEditModal(rec)}
+          onExport={(rec) => setExportingRecipe(rec)}
+          onDelete={(id) => onDeleteRecipe(id)}
+          onClose={() => setViewingRecipeId(null)}
+        />
+      )}
 
       {/* Modal Editor de Ficha Técnica */}
       {editingRecipe && (
@@ -1020,16 +859,13 @@ export function RecipesView({
         </div>
       )}
 
-      {/* Modal Importación Masiva con IA */}
+      {/* Modal Importación Masiva */}
       {allowBulkRecipeImport && isBulkImportOpen && (
         <BulkRecipeImportModal
           existingIngredients={ingredients}
           onClose={() => setIsBulkImportOpen(false)}
           onCommitImport={(params) => {
             onBulkImportRecipes(params);
-            if (params.newRecipes[0]) {
-              setSelectedRecipeId(params.newRecipes[0].id);
-            }
             const extraIngText =
               params.newIngredients.length > 0
                 ? ` y ${params.newIngredients.length} ingrediente${params.newIngredients.length === 1 ? '' : 's'} nuevo${params.newIngredients.length === 1 ? '' : 's'} con «Precio estimado»`

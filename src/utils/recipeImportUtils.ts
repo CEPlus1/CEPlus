@@ -1,10 +1,15 @@
 import {
+  AgeGrams,
   GeneratedIngredientProposal,
   GeneratedRecipeDraft,
   Ingredient,
+  NutritionalGroup,
+  PRODUCT_TYPES,
+  ProductType,
   Recipe,
   RecipeIngredientLine,
 } from '../types';
+import { calculateNetRealPrice } from './calculations';
 
 export const MAX_BATCH_DISHES = 30;
 
@@ -170,6 +175,167 @@ export interface RecipeImportCommitResult {
   matchedIngredientCount: number;
 }
 
+const VALID_PRODUCT_TYPE_LOOKUP = new Map<string, ProductType>(
+  PRODUCT_TYPES.map((t) => [normalizeCompareText(t), t])
+);
+
+/**
+ * Clasifica un ingrediente en su tipo de producto (Carne, Pescado, Verdura,
+ * Fruta, Legumbre, Cereal/Pasta, Lácteo, Huevo, Especias, Aceite/Condimento u Otros).
+ */
+export function inferProductType(
+  name: string,
+  nutritionalGroup?: NutritionalGroup,
+  explicitType?: string
+): ProductType {
+  if (explicitType) {
+    const normalizedExplicit = normalizeCompareText(explicitType);
+    const direct = VALID_PRODUCT_TYPE_LOOKUP.get(normalizedExplicit);
+    if (direct) return direct;
+  }
+
+  const norm = normalizeCompareText(name);
+
+  if (
+    /\b(sal|pimienta|pimenton|oregano|comino|laurel|tomillo|romero|perejil|curcuma|curry|canela|nuez moscada|clavo|azafran|especia|especias|hierbas|albahaca|cilantro|eneldo|jengibre)\b/.test(
+      norm
+    )
+  ) {
+    return 'Especias';
+  }
+
+  if (
+    /\b(aceite|aove|vinagre|mostaza|salsa|caldo|sofrito|tomate frito|tomate triturado|mayonesa|miel|azucar|levadura|bicarbonato|condimento|aliño|soja)\b/.test(
+      norm
+    )
+  ) {
+    return 'Aceite/Condimento';
+  }
+
+  if (
+    /\b(lenteja|lentejas|garbanzo|garbanzos|alubia|alubias|judia blanca|judias blancas|pinta|fabada|habichuela|legumbre)\b/.test(
+      norm
+    )
+  ) {
+    return 'Legumbre';
+  }
+
+  if (
+    /\b(arroz|pasta|macarron|macarrones|espagueti|espaguetis|fideo|fideos|tallarin|harina|pan|patata|patatas|avena|cuscus|quinoa|semola|trigo|maiz|cereal|galleta|bizcocho|tortilla de trigo)\b/.test(
+      norm
+    )
+  ) {
+    return 'Cereal/Pasta';
+  }
+
+  if (
+    /\b(leche|queso|yogur|nata|mantequilla|requeson|bechamel|kefir|lacteo|cuajada)\b/.test(
+      norm
+    )
+  ) {
+    return 'Lácteo';
+  }
+
+  if (/\b(huevo|huevos|clara|yema)\b/.test(norm)) {
+    return 'Huevo';
+  }
+
+  if (
+    /\b(merluza|salmon|caballa|bacalao|atun|bonito|sardina|boqueron|pescadilla|dorada|lubina|trucha|rape|lenguado|abadejo|pescado|calamar|sepia|gamba|mejillon|marisco|panga)\b/.test(
+      norm
+    )
+  ) {
+    return 'Pescado';
+  }
+
+  if (
+    /\b(pollo|pavo|ternera|cerdo|lomo|jamon|pechuga|muslo|contramuslo|carne|picada|cordero|conejo|solomillo|magro|chorizo|bacon|beicon|salchicha|albondiga|hamburguesa)\b/.test(
+      norm
+    )
+  ) {
+    return 'Carne';
+  }
+
+  if (
+    /\b(manzana|naranja|platano|pera|fresa|fresas|melon|sandia|melocoton|mandarina|kiwi|uva|uvas|pina|ciruela|cereza|limon|fruta|albaricoque|nectarina|mango)\b/.test(
+      norm
+    )
+  ) {
+    return 'Fruta';
+  }
+
+  if (
+    /\b(cebolla|zanahoria|tomate|ajo|pimiento|lechuga|espinaca|espinacas|calabacin|calabaza|brocoli|coliflor|puerro|apio|pepino|berenjena|judia verde|judias verdes|guisante|guisantes|acelga|acelgas|champinon|seta|setas|verdura|hortaliza|ensalada|repollo|col|remolacha|esparrago|alcachofa)\b/.test(
+      norm
+    )
+  ) {
+    return 'Verdura';
+  }
+
+  switch (nutritionalGroup) {
+    case 'Carne blanca':
+    case 'Carne roja':
+      return 'Carne';
+    case 'Pescado azul':
+    case 'Pescado blanco':
+      return 'Pescado';
+    case 'Verdura':
+      return 'Verdura';
+    case 'Fruta':
+      return 'Fruta';
+    case 'Legumbre':
+      return 'Legumbre';
+    case 'Cereal/Patata':
+      return 'Cereal/Pasta';
+    case 'Lácteo':
+      return 'Lácteo';
+    case 'Huevo':
+      return 'Huevo';
+    case 'Grasa':
+      return 'Aceite/Condimento';
+    default:
+      return 'Otros';
+  }
+}
+
+/**
+ * Calcula internamente el gramaje unificado por ración aplicando la media de
+ * los tres tramos escolares con un 10% de margen de seguridad, redondeado al entero.
+ */
+export function computeUnifiedPortionGrams(grams: AgeGrams): number {
+  const mean = (grams.infantil + grams.primaria1 + grams.primaria2) / 3;
+  return Math.max(1, Math.round(mean * 1.1));
+}
+
+/**
+ * Calcula el coste medio único de un borrador importado usando los gramajes
+ * unificados de sus ingredientes y recopila sus alérgenos efectivos.
+ */
+export function computeDraftUnifiedStats(
+  draft: GeneratedRecipeDraft,
+  existingIngredients: Ingredient[]
+): { averageCost: number; allergens: string[] } {
+  let averageCost = 0;
+  const allergenSet = new Set<string>();
+
+  for (const prop of draft.ingredients) {
+    const matched = matchGeneratedIngredient(prop, existingIngredients);
+    const price = matched ? matched.pricePerUnit : prop.estimatedPricePerUnit;
+    const waste = matched ? matched.wastePercent : prop.wastePercent;
+    const netPrice = calculateNetRealPrice(price, waste);
+    const unifiedGrams = computeUnifiedPortionGrams(prop.grams);
+    averageCost += (unifiedGrams / 1000) * netPrice;
+
+    const ingAllergens = matched ? matched.allergens : prop.allergens;
+    for (const a of ingAllergens) allergenSet.add(a);
+  }
+
+  return {
+    averageCost,
+    allergens: Array.from(allergenSet),
+  };
+}
+
 /**
  * Resuelve las fichas generadas y aprobadas en la revisión previa:
  * - Reutiliza ingredientes existentes (con su precio, merma y alérgenos reales).
@@ -205,11 +371,16 @@ export function buildRecipeImportCommit(
         const created: Ingredient = {
           id: `ing-ia-${idTimestamp}-${ingCounter}`,
           name: prop.name.trim(),
-          supplier: 'Pendiente de asignar (IA)',
+          supplier: 'Pendiente de asignar',
           pricePerUnit: Math.max(0.2, Number(prop.estimatedPricePerUnit.toFixed(2))),
           unit: prop.unit === 'L' ? 'L' : 'kg',
           wastePercent: Math.min(80, Math.max(0, Math.round(prop.wastePercent))),
           nutritionalGroup: prop.nutritionalGroup,
+          productType: inferProductType(
+            prop.name,
+            prop.nutritionalGroup,
+            prop.productType
+          ),
           season: prop.season,
           allergens: prop.allergens,
           isLocal: Boolean(prop.isLocal),

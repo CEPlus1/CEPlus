@@ -3,10 +3,13 @@ import {
   Building2,
   CalendarDays,
   History,
+  KeyRound,
+  Lock,
   LogOut,
   Package,
   Plus,
   RotateCcw,
+  Settings,
   Shield,
   ShieldCheck,
   ShoppingCart,
@@ -23,14 +26,17 @@ interface SidebarProps {
   activeSchool: School | null;
   onSelectSchool: (id: string) => void;
   onQuickConfigureSchool: () => void;
+  onOpenMySchoolSettings: () => void;
   onRequestLoadDemo: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   authUser: AuthUser;
   branding?: GlobalBrandingConfig;
+  isForeignSupportMode?: boolean;
   onLogout: () => void;
   counts: {
     schools: number;
+    globalSchools?: number;
     employees: number;
     ingredients: number;
     recipes: number;
@@ -62,18 +68,26 @@ export function Sidebar({
   activeSchool,
   onSelectSchool,
   onQuickConfigureSchool,
+  onOpenMySchoolSettings,
   onRequestLoadDemo,
   mobileOpen,
   onCloseMobile,
   authUser,
   branding,
+  isForeignSupportMode = false,
   onLogout,
   counts,
 }: SidebarProps) {
   const isAdmin = authUser.role === 'admin';
 
   const getMeta = (id: ModuleId): string | null => {
-    if (id === 'schools') return String(counts.schools);
+    if (id === 'schools') {
+      return String(
+        isAdmin && typeof counts.globalSchools === 'number'
+          ? counts.globalSchools
+          : counts.schools
+      );
+    }
     if (id === 'employees') return String(counts.employees);
     if (id === 'ingredients') return String(counts.ingredients);
     if (id === 'recipes') return String(counts.recipes);
@@ -81,6 +95,12 @@ export function Sidebar({
     if (id === 'audit') return String(counts.auditLogs);
     return null;
   };
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    // Ocultar por completo la pestaña "Colegios" para usuarios estándar
+    if (item.id === 'schools' && !isAdmin) return false;
+    return true;
+  });
 
   const userInitials = authUser.fullName
     .trim()
@@ -104,13 +124,13 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Selector rápido de colegio activo siempre visible */}
+      {/* Centro escolar activo */}
       <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-3">
         <label
-          htmlFor="sidebar-school-selector"
+          htmlFor={isAdmin ? 'sidebar-school-selector' : undefined}
           className="block text-[11px] font-semibold text-slate-600 mb-1"
         >
-          Colegio activo
+          {isAdmin ? 'Colegio activo' : 'Mi centro escolar'}
         </label>
         {activeSchool ? (
           <>
@@ -122,34 +142,70 @@ export function Sidebar({
                   className="h-8 w-8 shrink-0 rounded border border-slate-200 bg-white object-contain p-0.5"
                 />
               )}
-              <select
-                id="sidebar-school-selector"
-                value={activeSchool.id}
-                onChange={(e) => onSelectSchool(e.target.value)}
-                className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+              {isAdmin ? (
+                <select
+                  id="sidebar-school-selector"
+                  value={activeSchool.id}
+                  onChange={(e) => onSelectSchool(e.target.value)}
+                  className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+                >
+                  {schools.map((school) => (
+                    <option key={school.id} value={school.id}>
+                      {school.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="min-w-0 flex-1">
+                  <p
+                    data-testid="sidebar-assigned-school-name"
+                    className="truncate text-xs font-semibold text-slate-900"
+                  >
+                    {activeSchool.name}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-500">
+                    {activeSchool.city || activeSchool.code
+                      ? [
+                          activeSchool.city,
+                          activeSchool.code ? `Cód. ${activeSchool.code}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : 'Datos por completar'}
+                  </p>
+                </div>
+              )}
+            </div>
+            {isAdmin ? (
+              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                <span className="truncate">
+                  {activeSchool.city || activeSchool.code
+                    ? [
+                        activeSchool.city,
+                        activeSchool.code ? `Cód. ${activeSchool.code}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : 'Datos por completar'}
+                </span>
+                <span className="shrink-0 text-emerald-900 font-medium">
+                  {activeSchool.usesCustomCatalog ? 'Catálogo propio' : 'Base común'}
+                </span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="sidebar-my-school-settings-btn"
+                onClick={() => {
+                  onOpenMySchoolSettings();
+                  onCloseMobile();
+                }}
+                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-700/50 hover:bg-emerald-50/50 hover:text-emerald-950 whitespace-nowrap"
               >
-                {schools.map((school) => (
-                  <option key={school.id} value={school.id}>
-                    {school.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-              <span className="truncate">
-                {activeSchool.city || activeSchool.code
-                  ? [
-                      activeSchool.city,
-                      activeSchool.code ? `Cód. ${activeSchool.code}` : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : 'Datos por completar'}
-              </span>
-              <span className="shrink-0 text-emerald-900 font-medium">
-                {activeSchool.usesCustomCatalog ? 'Catálogo propio' : 'Base común'}
-              </span>
-            </div>
+                <Settings className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                Ajustes de mi centro
+              </button>
+            )}
           </>
         ) : (
           <div className="space-y-2">
@@ -173,14 +229,100 @@ export function Sidebar({
 
       <nav aria-label="Navegación principal" className="flex-1 overflow-y-auto px-3 py-3.5 flex flex-col justify-between gap-4">
         <ul className="space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeModule === item.id;
-            const countText = getMeta(item.id);
+            const isSchoolsAdminTab = item.id === 'schools' && isAdmin;
+            const isEmployeesRgpdLocked =
+              item.id === 'employees' && isForeignSupportMode;
+            const countText = isEmployeesRgpdLocked ? null : getMeta(item.id);
+
+            if (isSchoolsAdminTab) {
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    data-testid="sidebar-schools-nav"
+                    onClick={() => {
+                      onSelectModule(item.id);
+                      onCloseMobile();
+                    }}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-2.5 text-[13.5px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-indigo-700 ${
+                      isActive
+                        ? 'border-indigo-700 bg-indigo-700 text-white shadow-xs'
+                        : 'border-indigo-200 bg-indigo-50/85 text-indigo-950 hover:border-indigo-300 hover:bg-indigo-100/80'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          isActive ? 'text-indigo-200' : 'text-indigo-600'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="whitespace-nowrap">{item.label}</span>
+                      <KeyRound
+                        className={`h-3 w-3 shrink-0 ${
+                          isActive ? 'text-amber-300' : 'text-indigo-500'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </span>
+                    {countText !== null && (
+                      <span
+                        className={`font-mono text-xs tabular-nums shrink-0 ${
+                          isActive ? 'text-indigo-100' : 'text-indigo-700'
+                        }`}
+                      >
+                        {countText}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            }
+
+            if (isEmployeesRgpdLocked) {
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    data-testid="sidebar-employees-rgpd-locked"
+                    onClick={() => {
+                      onSelectModule(item.id);
+                      onCloseMobile();
+                    }}
+                    aria-current={isActive ? 'page' : undefined}
+                    title="Sección restringida por RGPD en soporte remoto"
+                    className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-2.5 text-[13.5px] font-medium transition-colors duration-150 ${
+                      isActive
+                        ? 'border-rose-300 bg-rose-50 text-rose-900 font-semibold'
+                        : 'border-dashed border-slate-200 bg-slate-50/80 text-slate-400 hover:border-rose-200 hover:bg-rose-50/50 hover:text-rose-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Lock
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isActive ? 'text-rose-700' : 'text-slate-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="whitespace-nowrap">{item.label}</span>
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-rose-700 shrink-0">
+                      RGPD
+                    </span>
+                  </button>
+                </li>
+              );
+            }
+
             return (
               <li key={item.id}>
                 <button
                   type="button"
+                  data-testid={`sidebar-nav-${item.id}`}
                   onClick={() => {
                     onSelectModule(item.id);
                     onCloseMobile();
@@ -291,14 +433,16 @@ export function Sidebar({
           Cerrar sesión
         </button>
 
-        <button
-          type="button"
-          onClick={onRequestLoadDemo}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 whitespace-nowrap"
-        >
-          <RotateCcw className="h-3 w-3" aria-hidden="true" />
-          Cargar datos de demostración
-        </button>
+        {!isForeignSupportMode && (
+          <button
+            type="button"
+            onClick={onRequestLoadDemo}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 whitespace-nowrap"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            Cargar datos de demostración
+          </button>
+        )}
       </div>
     </div>
   );

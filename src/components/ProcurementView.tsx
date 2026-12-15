@@ -35,6 +35,7 @@ import {
   formatEuro,
   formatNumber,
 } from '../utils/calculations';
+import { getHolidayDisplayMeta } from '../utils/spanishSchoolCalendar';
 import { CePlusLogo } from './CePlusLogo';
 import { DeliveryNoteDigitizer } from './DeliveryNoteDigitizer';
 
@@ -696,15 +697,14 @@ export function ProcurementView({
             <div className="grid grid-cols-1 divide-y divide-slate-200 md:grid-cols-5 md:divide-x md:divide-y-0">
               {activeWeekInfo.days.map((dayInfo) => {
                 const holiday = activeWeekMenu.holidayDays?.[dayInfo.dayOfWeek];
+                const holidayMeta = holiday ? getHolidayDisplayMeta(holiday) : null;
                 const d = activeWeekMenu.days[dayInfo.dayOfWeek];
                 return (
                   <div
                     key={dayInfo.dateKey}
                     className={`p-3.5 text-xs space-y-1.5 ${
-                      holiday
-                        ? holiday.type === 'festivo'
-                          ? 'bg-amber-50/75'
-                          : 'bg-slate-100/85'
+                      holidayMeta
+                        ? holidayMeta.uiCellClass
                         : dayInfo.isToday
                           ? 'bg-emerald-50/40'
                           : ''
@@ -720,13 +720,15 @@ export function ProcurementView({
                         </span>
                       )}
                     </div>
-                    {holiday ? (
+                    {holiday && holidayMeta ? (
                       <div className="pt-1">
-                        <div className="font-display text-xs font-extrabold uppercase tracking-wider text-amber-900">
-                          {holiday.type === 'festivo' ? 'FESTIVO' : 'NO LECTIVO'}
+                        <div
+                          className={`font-display text-xs font-extrabold uppercase tracking-wider ${holidayMeta.uiTitleTextClass}`}
+                        >
+                          {holidayMeta.badgeLabel}
                         </div>
                         {holiday.reason && (
-                          <p className="mt-0.5 text-[11px] text-slate-600">
+                          <p className="mt-0.5 text-[11px] text-slate-700">
                             {holiday.reason}
                           </p>
                         )}

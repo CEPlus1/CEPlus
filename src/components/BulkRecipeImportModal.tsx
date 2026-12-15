@@ -4,9 +4,9 @@ import {
   ChevronDown,
   ChevronUp,
   FileUp,
+  ListPlus,
   Loader2,
   RefreshCw,
-  Sparkles,
   StopCircle,
   X,
 } from 'lucide-react';
@@ -19,15 +19,17 @@ import {
   GeneratedRecipeDraft,
   Ingredient,
   NutritionalGroup,
+  PRODUCT_TYPES,
+  ProductType,
   Recipe,
 } from '../types';
-import {
-  calculateNetRealPrice,
-  formatEuro,
-} from '../utils/calculations';
+import { formatEuro } from '../utils/calculations';
 import {
   MAX_BATCH_DISHES,
   buildRecipeImportCommit,
+  computeDraftUnifiedStats,
+  computeUnifiedPortionGrams,
+  inferProductType,
   matchGeneratedIngredient,
   parseDishNamesInput,
 } from '../utils/recipeImportUtils';
@@ -54,36 +56,6 @@ const SAMPLE_DISHES_TEXT = [
 ].join('\n');
 
 type ModalStep = 'input' | 'processing' | 'review';
-
-function computeDraftCosts(
-  draft: GeneratedRecipeDraft,
-  existingIngredients: Ingredient[]
-): { infantil: number; primaria1: number; primaria2: number; allergens: string[] } {
-  let infantil = 0;
-  let primaria1 = 0;
-  let primaria2 = 0;
-  const allergenSet = new Set<string>();
-
-  for (const prop of draft.ingredients) {
-    const matched = matchGeneratedIngredient(prop, existingIngredients);
-    const price = matched ? matched.pricePerUnit : prop.estimatedPricePerUnit;
-    const waste = matched ? matched.wastePercent : prop.wastePercent;
-    const netPrice = calculateNetRealPrice(price, waste);
-    infantil += (prop.grams.infantil / 1000) * netPrice;
-    primaria1 += (prop.grams.primaria1 / 1000) * netPrice;
-    primaria2 += (prop.grams.primaria2 / 1000) * netPrice;
-
-    const ingAllergens = matched ? matched.allergens : prop.allergens;
-    for (const a of ingAllergens) allergenSet.add(a);
-  }
-
-  return {
-    infantil,
-    primaria1,
-    primaria2,
-    allergens: Array.from(allergenSet),
-  };
-}
 
 export function BulkRecipeImportModal({
   existingIngredients,
@@ -176,12 +148,16 @@ export function BulkRecipeImportModal({
         ? generated.ingredients
         : [];
 
-      // Resolver coincidencias exactas contra la BD actual de ingredientes
+      // Resolver coincidencias exactas contra la BD actual de ingredientes y tipo de producto
       const enrichedIngredients = rawIngredients.map((item) => {
         const matched = matchGeneratedIngredient(item, existingIngredients);
+        const resolvedProductType = matched
+          ? matched.productType ?? inferProductType(matched.name, matched.nutritionalGroup)
+          : inferProductType(item.name, item.nutritionalGroup, item.productType);
         return {
           ...item,
           matchedIngredientId: matched?.id,
+          productType: resolvedProductType,
         };
       });
 
@@ -202,6 +178,10 @@ export function BulkRecipeImportModal({
         throw err;
       }
       if (err instanceof GeminiServiceError) {
+        const cleanUserError = err.userMessage
+          .replace(/al servicio de IA/gi, 'al servicio de análisis')
+          .replace(/El servicio de IA/gi, 'El servicio de análisis')
+          .replace(/\s+con IA\b/gi, '');
         return {
           tempId,
           sourceDishName: dishName,
@@ -213,7 +193,7 @@ export function BulkRecipeImportModal({
           appccNotes: '',
           ingredients: [],
           selected: false,
-          error: err.userMessage,
+          error: cleanUserError,
           technicalDetail: err.technicalDetail,
         };
       }
@@ -229,7 +209,7 @@ export function BulkRecipeImportModal({
         appccNotes: '',
         ingredients: [],
         selected: false,
-        error: 'Error de conexión al generar esta ficha técnica con IA.',
+        error: 'Error de conexión al generar esta ficha técnica.',
         technicalDetail: msg,
       };
     }
@@ -307,6 +287,24 @@ export function BulkRecipeImportModal({
     setExpandedDraftIds((prev) => ({ ...prev, [tempId]: !prev[tempId] }));
   };
 
+  const updateDraftIngredientProductType = (
+    tempId: string,
+    ingredientIndex: number,
+    productType: ProductType
+  ) => {
+    setDrafts((prev) =>
+      prev.map((d) => {
+        if (d.tempId !== tempId) return d;
+        return {
+          ...d,
+          ingredients: d.ingredients.map((ing, idx) =>
+            idx === ingredientIndex ? { ...ing, productType } : ing
+          ),
+        };
+      })
+    );
+  };
+
   const previewCommit = useMemo(
     () => buildRecipeImportCommit(drafts, existingIngredients, 1),
     [drafts, existingIngredients]
@@ -338,16 +336,16 @@ export function BulkRecipeImportModal({
         {/* Cabecera */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Sparkles className="h-5 w-5 text-emerald-800 shrink-0" aria-hidden="true" />
+            <ListPlus className="h-5 w-5 text-emerald-800 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <h2
                 id="bulk-import-title"
                 className="font-display text-lg font-bold text-slate-900 truncate"
               >
-                Importar lista de platos con IA
+                Importar lista de platos
               </h2>
               <p className="text-xs text-slate-500">
-                Generación automática de fichas técnicas, gramajes por edad, escandallo y notas APPCC.
+                Generación automática de fichas técnicas, escandallo, alérgenos y notas APPCC.
               </p>
             </div>
           </div>
@@ -357,7 +355,7 @@ export function BulkRecipeImportModal({
               handleStopProcessing();
               onClose();
             }}
-            aria-label="Cerrar importador de platos con IA"
+            aria-label="Cerrar importador de platos"
             className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
           >
             <X className="h-5 w-5" />
@@ -436,22 +434,6 @@ export function BulkRecipeImportModal({
                     </>
                   )}
                 </div>
-                <div className="text-slate-500">
-                  Cruce automático con tus{' '}
-                  <strong className="font-mono text-slate-800">
-                    {existingIngredients.length}
-                  </strong>{' '}
-                  ingredientes · Los nuevos se crearán como «Precio estimado»
-                </div>
-              </div>
-
-              <div className="rounded-md border border-slate-200 bg-white p-4 text-xs text-slate-600 space-y-1.5">
-                <div className="font-semibold text-slate-800">
-                  ¿Qué generará la IA para cada plato?
-                </div>
-                <p>
-                  Clasificación automática (Primero, Segundo o Postre, técnica culinaria y grupo nutricional), escandallo con gramajes netos para Infantil (3–5), Primaria 1 (6–9) y Primaria 2 (10–12), pasos de cocina colectiva y notas APPCC. Antes de guardar podrás revisar y seleccionar qué platos añadir al recetario.
-                </p>
               </div>
             </div>
           )}
@@ -471,7 +453,7 @@ export function BulkRecipeImportModal({
                         {queueDishes.length}…
                       </div>
                       <div className="mt-0.5 text-xs text-slate-600 truncate">
-                        Procesando «{currentDishLabel}» con IA (escandallo, gramajes y APPCC)
+                        Procesando «{currentDishLabel}» (escandallo, gramajes y APPCC)
                       </div>
                     </div>
                   </div>
@@ -629,7 +611,7 @@ export function BulkRecipeImportModal({
                     );
                   }
 
-                  const stats = computeDraftCosts(draft, existingIngredients);
+                  const stats = computeDraftUnifiedStats(draft, existingIngredients);
                   const newCountInDish = draft.ingredients.filter(
                     (i) => !matchGeneratedIngredient(i, existingIngredients)
                   ).length;
@@ -690,16 +672,13 @@ export function BulkRecipeImportModal({
                           </div>
                         </label>
 
-                        <div className="flex items-center gap-4 shrink-0">
-                          <div className="text-right">
-                            <div className="font-mono text-xs font-semibold tabular-nums text-emerald-900">
-                              {formatEuro(stats.primaria1)}{' '}
-                              <span className="font-sans font-normal text-slate-400">Prim. 1</span>
-                            </div>
-                            <div className="font-mono text-[11px] tabular-nums text-slate-500">
-                              Inf. {formatEuro(stats.infantil)} · P2 {formatEuro(stats.primaria2)}
-                            </div>
-                          </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span
+                            data-testid={`draft-average-cost-${draft.tempId}`}
+                            className="font-mono text-sm font-semibold tabular-nums text-emerald-900 whitespace-nowrap"
+                          >
+                            {formatEuro(stats.averageCost)}
+                          </span>
                           <button
                             type="button"
                             onClick={() => toggleExpandDraft(draft.tempId)}
@@ -727,10 +706,8 @@ export function BulkRecipeImportModal({
                               <thead>
                                 <tr className="border-b border-slate-200 text-slate-500">
                                   <th className="py-1.5 pr-3 font-semibold">Ingrediente</th>
-                                  <th className="px-2 py-1.5 font-semibold">Origen BD</th>
-                                  <th className="px-2 py-1.5 text-right font-semibold">Infantil</th>
-                                  <th className="px-2 py-1.5 text-right font-semibold">Prim. 1</th>
-                                  <th className="px-2 py-1.5 text-right font-semibold">Prim. 2</th>
+                                  <th className="px-2 py-1.5 font-semibold">Tipo de producto</th>
+                                  <th className="px-2 py-1.5 text-right font-semibold">Gramaje (g)</th>
                                   <th className="py-1.5 pl-2 text-right font-semibold">Tarifa</th>
                                 </tr>
                               </thead>
@@ -740,6 +717,16 @@ export function BulkRecipeImportModal({
                                     item,
                                     existingIngredients
                                   );
+                                  const resolvedProductType = matched
+                                    ? matched.productType ??
+                                      inferProductType(matched.name, matched.nutritionalGroup)
+                                    : inferProductType(
+                                        item.name,
+                                        item.nutritionalGroup,
+                                        item.productType
+                                      );
+                                  const unifiedGrams = computeUnifiedPortionGrams(item.grams);
+
                                   return (
                                     <tr key={`${item.name}-${idx}`}>
                                       <td className="py-2 pr-3 font-medium text-slate-800">
@@ -747,23 +734,32 @@ export function BulkRecipeImportModal({
                                       </td>
                                       <td className="px-2 py-2">
                                         {matched ? (
-                                          <span className="text-emerald-800 font-medium">
-                                            Existente en BD
+                                          <span className="text-slate-700">
+                                            {resolvedProductType}
                                           </span>
                                         ) : (
-                                          <span className="text-amber-800 font-medium">
-                                            Nuevo · Precio estimado
-                                          </span>
+                                          <select
+                                            aria-label={`Tipo de producto para ${item.name}`}
+                                            value={resolvedProductType}
+                                            onChange={(e) =>
+                                              updateDraftIngredientProductType(
+                                                draft.tempId,
+                                                idx,
+                                                e.target.value as ProductType
+                                              )
+                                            }
+                                            className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800/20"
+                                          >
+                                            {PRODUCT_TYPES.map((pt) => (
+                                              <option key={pt} value={pt}>
+                                                {pt}
+                                              </option>
+                                            ))}
+                                          </select>
                                         )}
                                       </td>
-                                      <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-600">
-                                        {item.grams.infantil} g
-                                      </td>
-                                      <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-900 font-medium">
-                                        {item.grams.primaria1} g
-                                      </td>
-                                      <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-600">
-                                        {item.grams.primaria2} g
+                                      <td className="px-2 py-2 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
+                                        {unifiedGrams} g
                                       </td>
                                       <td className="py-2 pl-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                                         {matched
@@ -808,29 +804,23 @@ export function BulkRecipeImportModal({
         {/* Pie del modal */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
           {step === 'input' && (
-            <>
-              <span className="text-xs text-slate-500">
-                Procesamiento ordenado plato a plato para garantizar respuestas fiables.
-              </span>
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={parsedDishes.length === 0}
-                  onClick={handleStartAnalysis}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
-                >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  Analizar y generar fichas ({parsedDishes.length})
-                </button>
-              </div>
-            </>
+            <div className="ml-auto flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={parsedDishes.length === 0}
+                onClick={handleStartAnalysis}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              >
+                Analizar y generar fichas ({parsedDishes.length})
+              </button>
+            </div>
           )}
 
           {step === 'processing' && (

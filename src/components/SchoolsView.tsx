@@ -3,14 +3,26 @@ import {
   CheckCircle2,
   Copy,
   ImageUp,
+  KeyRound,
+  LifeBuoy,
+  Lock,
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import { Ingredient, Recipe, School, SchoolMenuTemplate } from '../types';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AuthUser,
+  Ingredient,
+  ManagedUserRecord,
+  Recipe,
+  School,
+  SchoolMenuTemplate,
+  SupportSessionState,
+} from '../types';
 import { formatEuro } from '../utils/calculations';
 import { processSchoolLogoFile } from '../utils/imageUtils';
 import { SchoolMenuTemplateSection } from './SchoolMenuTemplateSection';
@@ -22,7 +34,12 @@ interface SchoolsViewProps {
   ingredients: Ingredient[];
   autoOpenModalSignal?: number;
   openEditActiveSchoolSignal?: number;
+  currentAuthUser?: AuthUser;
+  globalUsers?: ManagedUserRecord[];
+  supportSession?: SupportSessionState | null;
   onSelectSchool: (id: string) => void;
+  onEnterSupportMode?: (user: ManagedUserRecord, schoolId?: string) => void;
+  onExitSupportMode?: () => void;
   onSaveSchool: (data: {
     id?: string;
     name: string;
@@ -75,7 +92,12 @@ export function SchoolsView({
   ingredients,
   autoOpenModalSignal = 0,
   openEditActiveSchoolSignal = 0,
+  currentAuthUser,
+  globalUsers = [],
+  supportSession = null,
   onSelectSchool,
+  onEnterSupportMode,
+  onExitSupportMode,
   onSaveSchool,
   onDeleteSchool,
   onCloneCatalogForSchool,
@@ -84,7 +106,96 @@ export function SchoolsView({
   const logoInputRef = useRef<HTMLInputElement>(null);
   const lastSignalRef = useRef<number>(0);
   const lastEditActiveSignalRef = useRef<number>(0);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [globalStatusFilter, setGlobalStatusFilter] = useState<
+    'all' | 'active' | 'inactive'
+  >('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const isAdmin = currentAuthUser?.role === 'admin';
+
+  const globalDirectoryRows = useMemo(() => {
+    if (!isAdmin) return [];
+    const q = globalSearch.trim().toLowerCase();
+    const rows: Array<{
+      rowKey: string;
+      user: ManagedUserRecord;
+      schoolId?: string;
+      schoolName: string;
+      schoolCity?: string;
+      totalDiners: number;
+      isOwnAccount: boolean;
+      isActiveRemote: boolean;
+    }> = [];
+
+    for (const user of globalUsers) {
+      if (globalStatusFilter === 'active' && !user.active) continue;
+      if (globalStatusFilter === 'inactive' && user.active) continue;
+
+      const isOwnAccount = Boolean(
+        currentAuthUser && user.id === currentAuthUser.id
+      );
+
+      if (user.schools && user.schools.length > 0) {
+        for (const s of user.schools) {
+          const matchesQuery =
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            (s.city ?? '').toLowerCase().includes(q) ||
+            user.fullName.toLowerCase().includes(q) ||
+            user.email.toLowerCase().includes(q);
+          if (!matchesQuery) continue;
+
+          const isActiveRemote = Boolean(
+            supportSession &&
+              supportSession.targetUserId === user.id &&
+              (!supportSession.targetSchoolId ||
+                supportSession.targetSchoolId === s.id)
+          );
+
+          rows.push({
+            rowKey: `${user.id}:${s.id}`,
+            user,
+            schoolId: s.id,
+            schoolName: s.name,
+            schoolCity: s.city,
+            totalDiners: s.totalDiners ?? 0,
+            isOwnAccount,
+            isActiveRemote,
+          });
+        }
+      } else {
+        const matchesQuery =
+          !q ||
+          user.fullName.toLowerCase().includes(q) ||
+          user.email.toLowerCase().includes(q);
+        if (!matchesQuery) continue;
+
+        const isActiveRemote = Boolean(
+          supportSession && supportSession.targetUserId === user.id
+        );
+
+        rows.push({
+          rowKey: `${user.id}:empty`,
+          user,
+          schoolId: undefined,
+          schoolName: 'Sin centro configurado aún',
+          schoolCity: undefined,
+          totalDiners: 0,
+          isOwnAccount,
+          isActiveRemote,
+        });
+      }
+    }
+    return rows;
+  }, [
+    isAdmin,
+    globalUsers,
+    globalSearch,
+    globalStatusFilter,
+    currentAuthUser,
+    supportSession,
+  ]);
   const [form, setForm] = useState<SchoolFormState>(createEmptySchoolForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [logoProcessing, setLogoProcessing] = useState(false);
@@ -218,11 +329,15 @@ export function SchoolsView({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700">
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Control global exclusivo de Superadministrador</span>
+          </div>
+          <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900">
             Colegios y centros escolares
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Cada centro mantiene su propio logotipo, calendario de menús, días festivos, comensales, pedidos, reglas normativas y registro de cambios.
+            Supervisa todos los centros registrados en la plataforma, accede en soporte remoto para revisar menús, normativas o pedidos y gestiona tus propios colegios.
           </p>
         </div>
 
@@ -234,6 +349,210 @@ export function SchoolsView({
           <Plus className="h-4 w-4" aria-hidden="true" />
           Nuevo colegio
         </button>
+      </div>
+
+      {/* Directorio global de centros registrados en toda la plataforma (Superadministrador) */}
+      {isAdmin && globalUsers.length > 0 && (
+        <section
+          data-testid="superadmin-global-schools-directory"
+          className="overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-xs"
+        >
+          <div className="flex flex-col gap-3 border-b border-indigo-100 bg-indigo-50/70 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h2 className="font-display text-base font-bold text-indigo-950">
+                Directorio global de centros registrados ({globalDirectoryRows.length})
+              </h2>
+              <p className="mt-0.5 text-xs text-indigo-900/80">
+                Selecciona cualquier colegio de otro usuario para entrar en Modo Soporte Remoto y asistir en su planificación, calendario, recetas, normativa o pedidos.
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-[11px] font-medium text-indigo-950 shrink-0">
+              <Lock className="h-3.5 w-3.5 text-rose-700 shrink-0" aria-hidden="true" />
+              <span>RGPD: el módulo de Empleados queda siempre bloqueado en centros ajenos</span>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2.5 border-b border-slate-100 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative flex-1 max-w-md">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                data-testid="global-schools-search-input"
+                aria-label="Buscar colegio o usuario titular"
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder="Buscar por nombre del colegio, localidad o correo del titular..."
+                className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-700/15"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Filtrar estado de cuenta"
+                value={globalStatusFilter}
+                onChange={(e) =>
+                  setGlobalStatusFilter(
+                    e.target.value as 'all' | 'active' | 'inactive'
+                  )
+                }
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+              >
+                <option value="all">Estado: Todos</option>
+                <option value="active">Solo cuentas activas</option>
+                <option value="inactive">Solo desactivadas</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+              <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-5 py-2.5">Centro escolar</th>
+                  <th className="px-4 py-2.5">Usuario titular</th>
+                  <th className="px-4 py-2.5">Comensales</th>
+                  <th className="px-4 py-2.5">Estado</th>
+                  <th className="px-5 py-2.5 text-right">Soporte / Acceso</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {globalDirectoryRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-5 py-6 text-center text-xs text-slate-500"
+                    >
+                      No se encontraron centros con los criterios de búsqueda actuales.
+                    </td>
+                  </tr>
+                ) : (
+                  globalDirectoryRows.map((row) => (
+                    <tr
+                      key={row.rowKey}
+                      data-testid={`global-school-row-${row.user.id}`}
+                      className={
+                        row.isActiveRemote
+                          ? 'bg-amber-50/70'
+                          : 'hover:bg-slate-50/70'
+                      }
+                    >
+                      <td className="px-5 py-3">
+                        <div className="font-semibold text-slate-900">
+                          {row.schoolName}
+                        </div>
+                        {row.schoolCity && (
+                          <div className="text-[11px] text-slate-500">
+                            {row.schoolCity}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-800">
+                          {row.user.fullName}
+                          {row.isOwnAccount && (
+                            <span className="ml-1.5 text-[11px] font-semibold text-indigo-700">
+                              (Tu cuenta)
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.user.email}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono tabular-nums text-slate-700">
+                        {row.totalDiners > 0 ? `${row.totalDiners}/día` : '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                            row.user.active
+                              ? 'text-emerald-800'
+                              : 'text-red-700'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              row.user.active ? 'bg-emerald-600' : 'bg-red-500'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {row.user.active ? 'Activo' : 'Desactivado'}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        {row.isActiveRemote ? (
+                          <div className="inline-flex items-center gap-2">
+                            <span className="text-[11px] font-semibold text-amber-900">
+                              Editando en soporte
+                            </span>
+                            {onExitSupportMode && (
+                              <button
+                                type="button"
+                                onClick={onExitSupportMode}
+                                className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+                              >
+                                Salir
+                              </button>
+                            )}
+                          </div>
+                        ) : row.isOwnAccount ? (
+                          supportSession && onExitSupportMode ? (
+                            <button
+                              type="button"
+                              onClick={onExitSupportMode}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap"
+                            >
+                              Volver a mi espacio
+                            </button>
+                          ) : row.schoolId ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectSchool(row.schoolId!)}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              Abrir mi centro
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">—</span>
+                          )
+                        ) : (
+                          onEnterSupportMode && (
+                            <button
+                              type="button"
+                              data-testid={`remote-support-btn-${row.user.id}`}
+                              onClick={() =>
+                                onEnterSupportMode(row.user, row.schoolId)
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-800 whitespace-nowrap"
+                            >
+                              <LifeBuoy className="h-3.5 w-3.5" aria-hidden="true" />
+                              Inspeccionar / Editar en remoto
+                            </button>
+                          )
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Cabecera secundaria para los centros del espacio actualmente abierto */}
+      <div className="flex items-center justify-between pt-1">
+        <h2 className="font-display text-base font-bold text-slate-900">
+          {supportSession
+            ? `Centros del espacio en soporte (${supportSession.targetUserName})`
+            : 'Centros de tu espacio de trabajo'}
+        </h2>
+        <span className="text-xs text-slate-500">
+          {schools.length} {schools.length === 1 ? 'centro' : 'centros'}
+        </span>
       </div>
 
       {/* Lista de colegios o estado vacío */}

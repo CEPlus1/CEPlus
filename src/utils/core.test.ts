@@ -22,11 +22,19 @@ import {
 } from '../services/emailService';
 import {
   DEFAULT_MENU_TEMPLATE_HTML,
+  MENU_FORMAT_OPTIONS,
   buildWeeklyMenuPlainTextSummary,
   formatSpanishWeekDateRange,
   renderWeeklyMenuHtml,
   sanitizeMenuTemplateHtml,
 } from './menuTemplate';
+import {
+  ALLERGEN_ICON_LIST,
+  ALLERGEN_ICON_MAP,
+  renderAllergenIconSvg,
+  renderDishAllergenIconsHtml,
+  renderHeaderAllergenLegendHtml,
+} from './allergenIcons';
 import {
   buildMiniCalendarHtml,
   buildSeasonalFoodBannerSvg,
@@ -58,6 +66,14 @@ import {
   getMonthSchoolWeeks,
 } from './calendarDates';
 import {
+  computeEasterSunday,
+  createDefaultSchoolCalendarConfig,
+  generateSpanishSchoolCalendarForYear,
+  getHolidayDisplayMeta,
+  resolveSchoolHolidayForDate,
+  resolveSchoolHolidaysForYears,
+} from './spanishSchoolCalendar';
+import {
   calculateGrossGrams,
   calculateMonthSourcingStats,
   calculateNetRealPrice,
@@ -76,6 +92,9 @@ import {
 } from './normativeAnalysis';
 import {
   buildRecipeImportCommit,
+  computeDraftUnifiedStats,
+  computeUnifiedPortionGrams,
+  inferProductType,
   matchGeneratedIngredient,
   parseDishNamesInput,
 } from './recipeImportUtils';
@@ -103,6 +122,7 @@ import {
 import {
   calculateEmployeeAttendance,
   countIncidentWorkingDays,
+  formatLongSpanishDate,
   getElapsedSchoolYearWorkingDays,
   isSafeAttachmentDataUrl,
   normalizeEmployeesList,
@@ -121,13 +141,41 @@ import {
   exportGlobalConfigJson,
   filterGlobalAuditEntries,
   loadGlobalConfig,
+  loadTargetUserWorkspaceLocal,
+  mergeStateWithStoredOwnerEmployees,
   parseAndValidateGlobalConfigImport,
   sanitizeHexColor,
   saveGlobalConfig,
+  saveTargetUserWorkspace,
   setSupabaseAppConfigClientForTests,
   syncUserIntoGlobalConfig,
 } from '../services/globalConfigService';
 import { createAdminAuthController } from '../server/adminAuth';
+import {
+  EMPLEADOS_SELECT_COLUMNS,
+  EMPLEADOS_TABLE,
+  SupabaseEmpleadoRow,
+  SupabaseEmpleadosClientLike,
+  deleteEmployeeRecord,
+  deleteSchoolEmployeesRecords,
+  generateEmployeeId,
+  getLocalEmployeesBackupKey,
+  loadEmployeesBySchool,
+  loadLocalEmployeesBackup,
+  mapEmployeeToSupabaseRow,
+  mapSupabaseRowToEmployee,
+  setSupabaseEmployeesClientForTests,
+  upsertEmployeeRecord,
+} from '../services/employeesService';
+import {
+  RGPD_EMPLOYEES_BLOCKED_MESSAGE,
+  canAccessModule,
+  isForeignSupportSession,
+  mergeProtectedOwnerEmployees,
+  sanitizeGlobalConfigForExport,
+  stripEmployeesForRemoteSupport,
+  stripEmployeesFromPersistedAppState,
+} from './rgpdPrivacy';
 import {
   buildWordDocumentHtml,
   renderTechnicalSheetHtml,
@@ -1689,12 +1737,19 @@ test('local preview auth pre-seeds verified superadmin pablorenzogil@gmail.com w
       assert.equal(current?.email, 'pablorenzogil@gmail.com');
       assert.equal(current?.role, 'admin');
 
-      // El espacio de trabajo del superadmin precargado arranca con los datos de prueba (colegio + empleados + recetas)
+      // El espacio de trabajo del superadmin precargado arranca con los datos de prueba (colegio + recetas en JSON general, empleados aislados)
       const loaded = await loadCloudUserAppState(loginRes.user, mem);
       assert.equal(loaded.state.schools.length, 1);
       assert.equal(loaded.state.schools[0].name, DEFAULT_SCHOOL_NAME);
-      assert.ok((loaded.state.schools[0].employees?.length ?? 0) >= 3);
       assert.ok(loaded.state.sharedRecipes.length >= 10);
+      // El JSON general `ceplus_db_*` nunca debe incluir fichas de empleados
+      const rawGeneralJson = mem.getItem(getUserDatabaseKey(loginRes.user.id)) ?? '';
+      assert.equal(rawGeneralJson.includes('"employees"'), false);
+      // Los empleados de ejemplo se cargan desde su servicio dedicado / respaldo aislado
+      const loadedEmps = await loadEmployeesBySchool(loginRes.user, {
+        storageOverride: mem,
+      });
+      assert.ok((loadedEmps.employeesBySchool[loaded.state.schools[0].id]?.length ?? 0) >= 3);
     }
 
     // Contraseña incorrecta debe rechazarse
@@ -2178,7 +2233,7 @@ test('menuVisuals formats short Spanish ranges, detects seasons, highlights mini
   assert.equal(sanitizeAiFoodBannerSvg('no hay svg aquí'), null);
 });
 
-test('renderWeeklyMenuHtml omits school code and city while embedding food SVG banner and mini-calendar', () => {
+test('renderWeeklyMenuHtml omits school code and city while embedding hero character SVG, cartoon course art, and mini-calendar', () => {
   const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
   const recMap = new Map(INITIAL_RECIPES.map((r) => [r.id, r]));
   const schoolWithCodeAndCity = {
@@ -2199,7 +2254,6 @@ test('renderWeeklyMenuHtml omits school code and city while embedding food SVG b
     recipesMap: recMap,
     ingredientsMap: ingMap,
     seasonOverride: 'primavera',
-    customFoodBannerSvg: customBanner,
   });
 
   // Nombre y logo presentes
@@ -2208,24 +2262,37 @@ test('renderWeeklyMenuHtml omits school code and city while embedding food SVG b
   // Código y ciudad completamente eliminados
   assert.ok(!renderedDefault.includes('28009999'));
   assert.ok(!renderedDefault.includes('Alcobendas'));
-  // Mini-calendario y banner SVG personalizado presentes
+  // Mini-calendario, leyenda visual de alérgenos en cabecera, personaje SuperThings e ilustraciones cartoon presentes
   assert.ok(renderedDefault.includes('data-testid="menu-mini-calendar"'));
-  assert.ok(renderedDefault.includes('fill="#f97316"'));
-  assert.ok(renderedDefault.includes('width: 20%'));
+  assert.ok(renderedDefault.includes('data-testid="header-allergen-legend"'));
+  assert.ok(renderedDefault.includes('data-hero-character="turbobrocoli"'));
+  assert.ok(renderedDefault.includes('data-course-art="primero"'));
+  assert.ok(renderedDefault.includes('data-course-art="segundo"'));
+  assert.ok(renderedDefault.includes('data-course-art="postre"'));
+  // Tabla redondeada de 3 filas con columna izquierda (11.5%) y 5 días iguales (17.7%)
+  assert.ok(renderedDefault.includes('border-radius: 12px'));
+  assert.ok(renderedDefault.includes('width:17.7%'));
+  assert.ok(renderedDefault.includes('course-col-primero'));
+  assert.ok(renderedDefault.includes('course-col-segundo'));
+  assert.ok(renderedDefault.includes('course-col-postre'));
+  // Leyenda de texto plano eliminada del pie de página
+  assert.ok(!renderedDefault.includes('GLU: Cereales con gluten'));
 
-  // Incluso en una plantilla heredada con {{codigo_colegio}} y {{localidad_colegio}}, no se emiten código ni ciudad
+  // Incluso en una plantilla heredada con {{codigo_colegio}}, {{localidad_colegio}} y {{ilustracion_alimentos}}, no se emiten código ni ciudad
   const legacyRendered = renderWeeklyMenuHtml({
     templateHtml:
-      '<!DOCTYPE html><html><body><h1>{{nombre_colegio}}</h1><span>{{codigo_colegio}}</span><span>{{localidad_colegio}}</span></body></html>',
+      '<!DOCTYPE html><html><body><h1>{{nombre_colegio}}</h1><span>{{codigo_colegio}}</span><span>{{localidad_colegio}}</span><div>{{ilustracion_alimentos}}</div></body></html>',
     school: schoolWithCodeAndCity,
     weekInfo,
     weekMenu: INITIAL_WEEKS[0],
     holidaysByDate: {},
     recipesMap: recMap,
     ingredientsMap: ingMap,
+    customFoodBannerSvg: customBanner,
   });
   assert.ok(!legacyRendered.includes('28009999'));
   assert.ok(!legacyRendered.includes('Alcobendas'));
+  assert.ok(legacyRendered.includes('fill="#f97316"'));
 });
 
 test('generateSeasonalMenuIllustration calls Gemini proxy and sanitizes returned SVG markup', async () => {
@@ -2263,6 +2330,1111 @@ test('generateSeasonalMenuIllustration calls Gemini proxy and sanitizes returned
   } finally {
     setGeminiServiceTestOverrides(null);
   }
+});
+
+test('allergenIcons renders all 14 official EU inline SVG icons, per-dish rows, and header legend with weekly highlighting', () => {
+  assert.equal(ALLERGEN_ICON_LIST.length, 14);
+  for (const item of ALLERGEN_ICON_LIST) {
+    assert.ok(ALLERGEN_ICON_MAP[item.id], `Falta icono para ${item.id}`);
+    const svg = renderAllergenIconSvg(item.id, 19);
+    assert.ok(svg.startsWith('<svg '));
+    assert.ok(svg.endsWith('</svg>'));
+    assert.ok(svg.includes('width="19" height="19"'));
+    assert.ok(!svg.includes('<image') && !svg.includes('href="http') && !svg.includes('src="http'));
+  }
+
+  // Plato sin alérgenos -> espacio limpio sin iconos
+  assert.equal(renderDishAllergenIconsHtml([]), '');
+
+  // Plato con pescado y gluten -> 2 iconos circulares inline
+  const dishRow = renderDishAllergenIconsHtml(['pescado', 'gluten'], 19);
+  assert.ok(dishRow.includes('data-allergen-count="2"'));
+  assert.ok(dishRow.includes('data-allergen-id="gluten"'));
+  assert.ok(dishRow.includes('data-allergen-id="pescado"'));
+
+  // Leyenda de cabecera resalta solo los presentes esta semana y omite "(resaltados)"
+  const legendHtml = renderHeaderAllergenLegendHtml(new Set(['gluten', 'lacteos']));
+  assert.ok(legendHtml.includes('data-testid="header-allergen-legend"'));
+  assert.ok(legendHtml.includes('>2 presentes esta semana<'));
+  assert.ok(!legendHtml.includes('(resaltados)'));
+  assert.ok(
+    legendHtml.includes('hl-item hl-item-active" data-allergen-legend="gluten" data-active="true"')
+  );
+  assert.ok(
+    legendHtml.includes('hl-item hl-item-muted" data-allergen-legend="moluscos" data-active="false"')
+  );
+
+  // Verificar en menú completo con 1 festivo que rowspan="3" aplica al festivo y platos con alérgenos muestran iconos
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const recMap = new Map(INITIAL_RECIPES.map((r) => [r.id, r]));
+  const weekInfo = getMonthSchoolWeeks(2026, 11)[0];
+  const wedKey = weekInfo.days[2].dateKey;
+  const rendered = renderWeeklyMenuHtml({
+    school: DEFAULT_SCHOOL,
+    weekInfo,
+    weekMenu: INITIAL_WEEKS[0],
+    holidaysByDate: {
+      [wedKey]: { type: 'festivo', reason: 'Festivo local' },
+    },
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+
+  assert.ok(rendered.includes('rowspan="3"'));
+  assert.ok(rendered.includes('data-day="miercoles"'));
+  assert.ok(rendered.includes('dish-allergens-row'));
+  assert.ok(rendered.includes('Menú elaborado con aceite de oliva virgen extra'));
+  assert.ok(!rendered.includes('GLU: Cereales con gluten'));
+});
+
+test('all 4 selectable menu formats use catchy hero names without subtitles, render SuperThings characters + cartoon course SVGs, keep logo zone text-free, and fit A4 layouts', () => {
+  assert.equal(MENU_FORMAT_OPTIONS.length, 4);
+  assert.deepEqual(
+    MENU_FORMAT_OPTIONS.map((f) => f.name),
+    ['TurboBrócoli', 'Capitán Tomate', 'NitroPlátano', 'Súper Zanahoria']
+  );
+  for (const fmt of MENU_FORMAT_OPTIONS) {
+    assert.equal('subtitle' in fmt, false, `Formato ${fmt.id} no debe tener subtítulo descriptivo`);
+  }
+
+  const expectedHeroSlugByFormat: Record<string, string> = {
+    multicolor: 'turbobrocoli',
+    'clasico-recto': 'capitan-tomate',
+    'tarjetas-modernas': 'nitroplatano',
+    'editorial-natural': 'super-zanahoria',
+  };
+
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const recMap = new Map(INITIAL_RECIPES.map((r) => [r.id, r]));
+  const weekInfo = getMonthSchoolWeeks(2026, 11)[0];
+  const wedKey = weekInfo.days[2].dateKey;
+  const schoolWithLogo = {
+    ...DEFAULT_SCHOOL,
+    logoDataUrl:
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  };
+
+  for (const fmt of MENU_FORMAT_OPTIONS) {
+    const html = renderWeeklyMenuHtml({
+      formatId: fmt.id,
+      school: schoolWithLogo,
+      weekInfo,
+      weekMenu: INITIAL_WEEKS[0],
+      holidaysByDate: {
+        [wedKey]: { type: 'festivo', reason: 'Festivo local' },
+      },
+      recipesMap: recMap,
+      ingredientsMap: ingMap,
+    });
+
+    const bodyMatch = html.match(/<body[\s\S]*<\/body>/i);
+    assert.ok(bodyMatch, `Formato ${fmt.id} debe incluir <body>`);
+    const bodyHtml = bodyMatch[0];
+
+    // 1. Zona de logotipo completamente libre de textos
+    assert.ok(bodyHtml.includes('class="logo-only-frame"'));
+    assert.ok(bodyHtml.includes('data:image/png;base64,'));
+    assert.ok(!bodyHtml.includes('Menú Semanal · Comedor Escolar'));
+    assert.ok(!bodyHtml.includes('Temporada de'));
+    assert.ok(!bodyHtml.includes('class="school-title"'));
+    assert.ok(!bodyHtml.includes(`<h1`));
+
+    // 2. Personaje SuperThings único inline SVG + ilustraciones cartoon de Primero/Segundo/Postre
+    const expectedSlug = expectedHeroSlugByFormat[fmt.id];
+    assert.ok(
+      bodyHtml.includes(`data-hero-character="${expectedSlug}"`),
+      `Formato ${fmt.id} debe incluir personaje ${expectedSlug}`
+    );
+    assert.ok(bodyHtml.includes(`data-hero-banner="${expectedSlug}"`));
+    assert.ok(bodyHtml.includes(`¡${fmt.name}!`));
+    assert.ok(bodyHtml.includes('data-course-art="primero"'));
+    assert.ok(bodyHtml.includes('data-course-art="segundo"'));
+    assert.ok(bodyHtml.includes('data-course-art="postre"'));
+    assert.ok(!bodyHtml.includes('<image '));
+
+    // 3. Recuadro de alérgenos sin "(resaltados)" y con datos reales
+    assert.ok(bodyHtml.includes('data-testid="header-allergen-legend"'));
+    assert.ok(!bodyHtml.includes('(resaltados)'));
+    assert.ok(bodyHtml.includes('presentes esta semana'));
+    assert.ok(bodyHtml.includes('data-testid="menu-mini-calendar"'));
+    assert.ok(bodyHtml.includes('FESTIVO'));
+    assert.ok(bodyHtml.includes('Festivo local'));
+    assert.ok(bodyHtml.includes('class="dish-cell-inner"'));
+    assert.ok(bodyHtml.includes('class="dish-title-wrap"'));
+    assert.ok(bodyHtml.includes('dish-allergens-row'));
+    assert.ok(html.includes('justify-content: space-between'));
+    assert.ok(html.includes('margin-top: auto'));
+    assert.ok(!bodyHtml.includes('data-allergen-count="0"'));
+    assert.ok(bodyHtml.includes(`data-menu-format="${fmt.id}"`));
+  }
+
+  // Verificar rasgos arquitectónicos distintivos de cada uno de los 4 formatos
+  const multiHtml = renderWeeklyMenuHtml({
+    formatId: 'multicolor',
+    school: schoolWithLogo,
+    weekInfo,
+    weekMenu: INITIAL_WEEKS[0],
+    holidaysByDate: {},
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+  assert.ok(multiHtml.includes('day-th-lunes'));
+  assert.ok(multiHtml.includes('day-th-martes'));
+  assert.ok(multiHtml.includes('day-th-miercoles'));
+  assert.ok(multiHtml.includes('day-th-jueves'));
+  assert.ok(multiHtml.includes('day-th-viernes'));
+
+  const classicHtml = renderWeeklyMenuHtml({
+    formatId: 'clasico-recto',
+    school: schoolWithLogo,
+    weekInfo,
+    weekMenu: INITIAL_WEEKS[0],
+    holidaysByDate: {},
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+  assert.ok(classicHtml.includes('border-radius: 0 !important'));
+  assert.ok(classicHtml.includes('#1e3a5f'));
+
+  const cardsHtml = renderWeeklyMenuHtml({
+    formatId: 'tarjetas-modernas',
+    school: schoolWithLogo,
+    weekInfo,
+    weekMenu: INITIAL_WEEKS[0],
+    holidaysByDate: { [wedKey]: { type: 'festivo', reason: 'Festivo local' } },
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+  assert.ok(cardsHtml.includes('cards-grid-wrap'));
+  assert.ok(cardsHtml.includes('day-card-lunes'));
+  assert.ok(cardsHtml.includes('day-card-viernes'));
+  assert.ok(cardsHtml.includes('border-bottom: 1.5px dotted'));
+  assert.ok(cardsHtml.includes('day-card-holiday-wrap'));
+
+  const editorialHtml = renderWeeklyMenuHtml({
+    formatId: 'editorial-natural',
+    school: schoolWithLogo,
+    weekInfo,
+    weekMenu: INITIAL_WEEKS[0],
+    holidaysByDate: {},
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+  assert.ok(editorialHtml.includes('editorial-frame'));
+  assert.ok(editorialHtml.includes('#fbf8f1'));
+  assert.ok(editorialHtml.includes('#4d6b3c'));
+  assert.ok(editorialHtml.includes('#b85d3b'));
+});
+
+test('spanishSchoolCalendar dynamically computes Easter, fixed/movable national holidays, and school vacations for any year', () => {
+  // Algoritmo de Pascua verificado en múltiples años futuros
+  assert.equal(formatDateKey(computeEasterSunday(2025)), '2025-04-20');
+  assert.equal(formatDateKey(computeEasterSunday(2026)), '2026-04-05');
+  assert.equal(formatDateKey(computeEasterSunday(2027)), '2027-03-28');
+  assert.equal(formatDateKey(computeEasterSunday(2028)), '2028-04-16');
+
+  const cal2026 = generateSpanishSchoolCalendarForYear(2026);
+
+  // 9 festivos nacionales fijos de España
+  const expectedFixed: Array<[string, string]> = [
+    ['2026-01-01', 'Año Nuevo'],
+    ['2026-01-06', 'Epifanía del Señor (Reyes)'],
+    ['2026-05-01', 'Día del Trabajo'],
+    ['2026-08-15', 'Asunción de la Virgen'],
+    ['2026-10-12', 'Fiesta Nacional de España'],
+    ['2026-11-01', 'Todos los Santos'],
+    ['2026-12-06', 'Día de la Constitución'],
+    ['2026-12-08', 'Inmaculada Concepción'],
+    ['2026-12-25', 'Navidad'],
+  ];
+  for (const [dateKey, reason] of expectedFixed) {
+    assert.equal(cal2026[dateKey]?.type, 'festivo_nacional', `${dateKey} debe ser festivo_nacional`);
+    assert.equal(cal2026[dateKey]?.reason, reason);
+    assert.equal(cal2026[dateKey]?.source, 'national_calendar');
+  }
+
+  // 2 festivos nacionales móviles en 2026 (Pascua 5 abril -> Jueves Santo 2 abril, Viernes Santo 3 abril)
+  assert.equal(cal2026['2026-04-02']?.type, 'festivo_nacional');
+  assert.equal(cal2026['2026-04-02']?.reason, 'Jueves Santo');
+  assert.equal(cal2026['2026-04-03']?.type, 'festivo_nacional');
+  assert.equal(cal2026['2026-04-03']?.reason, 'Viernes Santo');
+
+  // Semana Santa 2026 (Lunes Santo 30 mar a Miércoles Santo 1 abr como vacaciones)
+  assert.equal(cal2026['2026-03-30']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-03-30']?.reason, 'Semana Santa');
+  assert.equal(cal2026['2026-04-01']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-04-06'], undefined, 'Lunes de Pascua desactivado por defecto');
+
+  // Lunes de Pascua opcional
+  const cal2026WithEasterMon = generateSpanishSchoolCalendarForYear(2026, {
+    includeEasterMonday: true,
+  });
+  assert.equal(cal2026WithEasterMon['2026-04-06']?.type, 'vacaciones');
+  assert.ok(cal2026WithEasterMon['2026-04-06']?.reason?.includes('Lunes de Pascua'));
+
+  // Navidad: 23 dic a 7 ene (con 25 dic, 1 ene y 6 ene prevaleciendo como festivo_nacional)
+  assert.equal(cal2026['2026-12-22'], undefined);
+  assert.equal(cal2026['2026-12-23']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-12-23']?.reason, 'Navidad');
+  assert.equal(cal2026['2026-12-24']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-12-25']?.type, 'festivo_nacional');
+  assert.equal(cal2026['2026-01-07']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-01-08'], undefined);
+
+  // Verano por defecto: 23 jun a 7 sep (con 15 ago prevaleciendo como festivo_nacional)
+  assert.equal(cal2026['2026-06-22'], undefined);
+  assert.equal(cal2026['2026-06-23']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-06-23']?.reason, 'Verano');
+  assert.equal(cal2026['2026-08-15']?.type, 'festivo_nacional');
+  assert.equal(cal2026['2026-09-07']?.type, 'vacaciones');
+  assert.equal(cal2026['2026-09-08'], undefined);
+
+  // Verano dinámico al personalizar inicio/fin de curso
+  const calCustomSummer = generateSpanishSchoolCalendarForYear(2026, {
+    courseStartMonthDay: '09-10',
+    courseEndMonthDay: '06-19',
+  });
+  assert.equal(calCustomSummer['2026-06-19'], undefined);
+  assert.equal(calCustomSummer['2026-06-20']?.type, 'vacaciones');
+  assert.equal(calCustomSummer['2026-09-09']?.type, 'vacaciones');
+  assert.equal(calCustomSummer['2026-09-10'], undefined);
+});
+
+test('spanishSchoolCalendar per-school overrides, normative validation, procurement exclusion, and export labels', () => {
+  const school = {
+    ...DEFAULT_SCHOOL,
+    calendarConfig: {
+      ...createDefaultSchoolCalendarConfig(),
+      workingDayOverrides: ['2026-12-23'], // Convertido manualmente en día lectivo
+    },
+    holidaysByDate: {
+      '2026-12-14': { type: 'festivo' as const, reason: 'Fiesta patronal local' },
+      '2026-12-15': { type: 'no_lectivo' as const, reason: 'Libre disposición del centro' },
+    },
+  };
+
+  const resolved = resolveSchoolHolidaysForYears(school, [2026]);
+  // 23 dic fue convertido en día lectivo, 24 dic sigue siendo VACACIONES y 25 dic FESTIVO NACIONAL
+  assert.equal(resolved['2026-12-23'], undefined);
+  assert.equal(resolveSchoolHolidayForDate(school, '2026-12-23'), undefined);
+  assert.equal(resolved['2026-12-24']?.type, 'vacaciones');
+  assert.equal(resolved['2026-12-25']?.type, 'festivo_nacional');
+  // Los festivos locales manuales conviven y prevalecen
+  assert.equal(resolved['2026-12-14']?.type, 'festivo');
+  assert.equal(resolved['2026-12-15']?.type, 'no_lectivo');
+
+  // Etiquetas en MAYÚSCULAS diferenciadas
+  assert.equal(getHolidayDisplayMeta(resolved['2026-12-25']).badgeLabel, 'FESTIVO NACIONAL');
+  assert.equal(getHolidayDisplayMeta(resolved['2026-12-24']).badgeLabel, 'VACACIONES');
+  assert.equal(getHolidayDisplayMeta(resolved['2026-12-14']).badgeLabel, 'FESTIVO LOCAL');
+  assert.equal(getHolidayDisplayMeta(resolved['2026-12-15']).badgeLabel, 'LIBRE DISPOSICIÓN');
+
+  // Semana de Navidad 2026 (21 al 25 dic) con 23 dic lectivo y 24-25 no lectivos -> 3 días lectivos
+  const decWeeks = getMonthSchoolWeeks(2026, 11);
+  const xmasWeekInfo = decWeeks.find((w) => w.mondayKey === '2026-12-21');
+  assert.ok(xmasWeekInfo, 'Debe existir la semana del 21 al 25 de diciembre de 2026');
+
+  const sampleDay = INITIAL_WEEKS[0].days.lunes;
+  const menusByDate: Record<string, typeof sampleDay> = {
+    '2026-12-21': sampleDay,
+    '2026-12-22': sampleDay,
+    '2026-12-23': sampleDay,
+    // Aunque alguien dejase platos residuales el 24/25, deben excluirse completamente
+    '2026-12-24': sampleDay,
+    '2026-12-25': sampleDay,
+  };
+
+  const builtWeek = buildWeekMenuFromDateMap(xmasWeekInfo, menusByDate, 0, resolved);
+  assert.equal(builtWeek.holidayDays?.jueves?.type, 'vacaciones');
+  assert.equal(builtWeek.holidayDays?.viernes?.type, 'festivo_nacional');
+  assert.equal(builtWeek.days.jueves.primeroId, null);
+  assert.equal(builtWeek.days.viernes.primeroId, null);
+
+  // Validador normativo: reconoce 3 días lectivos y 2 excluidos sin alertas falsas de días vacíos
+  const validation = validateWeekMenu(
+    builtWeek,
+    INITIAL_RECIPES,
+    INITIAL_INGREDIENTS,
+    INITIAL_RULES,
+    DEFAULT_SCHOOL.diners
+  );
+  assert.equal(validation.schoolDaysCount, 3);
+  assert.equal(validation.holidayCount, 2);
+  assert.equal(validation.plannedDays, 3);
+
+  // Explosión de pedidos: excluye automáticamente los días de vacaciones y festivo nacional
+  const explosion = calculateProcurementExplosion(
+    builtWeek,
+    INITIAL_RECIPES,
+    INITIAL_INGREDIENTS,
+    DEFAULT_SCHOOL.diners
+  );
+  const full5DayWeek = buildWeekMenuFromDateMap(xmasWeekInfo, menusByDate, 0, {});
+  const full5DayExplosion = calculateProcurementExplosion(
+    full5DayWeek,
+    INITIAL_RECIPES,
+    INITIAL_INGREDIENTS,
+    DEFAULT_SCHOOL.diners
+  );
+  assert.ok(
+    Math.abs(explosion.totalCost - full5DayExplosion.totalCost * (3 / 5)) < 0.02,
+    'El pedido de 3 días lectivos debe ser exactamente 3/5 del pedido de 5 días idénticos'
+  );
+
+  // Exportación de menú (tabla + tarjetas): muestra FESTIVO NACIONAL y VACACIONES diferenciados
+  const recMap = new Map(INITIAL_RECIPES.map((r) => [r.id, r]));
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const tableHtml = renderWeeklyMenuHtml({
+    formatId: 'multicolor',
+    school,
+    weekInfo: xmasWeekInfo,
+    weekMenu: builtWeek,
+    holidaysByDate: resolved,
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+  assert.ok(tableHtml.includes('FESTIVO NACIONAL'));
+  assert.ok(tableHtml.includes('VACACIONES'));
+  assert.ok(tableHtml.includes('ceplus-holiday-nacional'));
+  assert.ok(tableHtml.includes('ceplus-holiday-vacaciones'));
+
+  const cardsHtml = renderWeeklyMenuHtml({
+    formatId: 'tarjetas-modernas',
+    school,
+    weekInfo: xmasWeekInfo,
+    weekMenu: builtWeek,
+    holidaysByDate: resolved,
+    recipesMap: recMap,
+    ingredientsMap: ingMap,
+  });
+  assert.ok(cardsHtml.includes('day-card-holiday-nacional'));
+  assert.ok(cardsHtml.includes('day-card-holiday-vacaciones'));
+});
+
+test('RBAC: standard users cannot access Colegios or Admin, while Superadmin can and loses Empleados access during foreign remote support', () => {
+  const standardUser = { id: 'usr-standard-1', role: 'user' as const };
+  const superAdmin = { id: 'usr-admin-root', role: 'admin' as const };
+  const foreignSession = { targetUserId: 'usr-standard-1' };
+  const ownSession = { targetUserId: 'usr-admin-root' };
+
+  // Usuario estándar: bloqueado en 'schools' y 'admin', permitido en 'employees' y resto de módulos
+  assert.equal(canAccessModule('schools', standardUser, null), false);
+  assert.equal(canAccessModule('admin', standardUser, null), false);
+  assert.equal(canAccessModule('employees', standardUser, null), true);
+  assert.equal(canAccessModule('planner', standardUser, null), true);
+
+  // Superadmin en su propio espacio: acceso completo
+  assert.equal(canAccessModule('schools', superAdmin, null), true);
+  assert.equal(canAccessModule('admin', superAdmin, null), true);
+  assert.equal(canAccessModule('employees', superAdmin, null), true);
+  assert.equal(canAccessModule('employees', superAdmin, ownSession), true);
+  assert.equal(isForeignSupportSession(superAdmin, ownSession), false);
+
+  // Superadmin en Modo Soporte Remoto sobre otro usuario: Empleados BLOQUEADO por RGPD
+  assert.equal(isForeignSupportSession(superAdmin, foreignSession), true);
+  assert.equal(canAccessModule('employees', superAdmin, foreignSession), false);
+  assert.equal(canAccessModule('planner', superAdmin, foreignSession), true);
+  assert.equal(canAccessModule('schools', superAdmin, foreignSession), true);
+  assert.ok(RGPD_EMPLOYEES_BLOCKED_MESSAGE.includes('RGPD'));
+});
+
+test('RGPD remote support strips all employee PII in memory and preserves original owner employees intact when saving remote menu edits', async () => {
+  const mem = createMemoryStorage();
+  setSupabaseDbClientForTests(null);
+
+  const ownerState = structuredClone(INITIAL_STATE);
+  const ownerSchool = ownerState.schools[0];
+  ownerSchool.name = 'CEIP Privacidad Total';
+  ownerSchool.employees = [
+    {
+      id: 'emp-secret-1',
+      fullName: 'Carmen Navarro Ruiz',
+      category: 'Cocinero/a',
+      hireDate: '2024-09-01',
+      dni: '48112233Z',
+      phone: '611223344',
+      incidents: [
+        {
+          id: 'inc-secret-1',
+          startDate: '2026-11-18',
+          type: 'Cita médica',
+          notes: 'Revisión cardiología',
+          attachments: [
+            {
+              id: 'att-1',
+              fileName: 'justificante-medico.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 1200,
+              dataUrl: 'data:application/pdf;base64,JVBERi0xLjQK',
+              uploadedAt: '2026-11-18T09:00:00Z',
+            },
+          ],
+          createdAt: '2026-11-18T09:00:00Z',
+        },
+      ],
+      attachments: [],
+    },
+  ];
+  ownerSchool.auditLogs = [
+    {
+      id: 'log-emp-1',
+      timestamp: '2026-11-18T09:05:00Z',
+      author: 'Directora (directora@ceippriv.es)',
+      schoolId: ownerSchool.id,
+      schoolName: ownerSchool.name,
+      scope: 'employees',
+      action: 'create',
+      entityName: 'Carmen Navarro Ruiz · Cita médica',
+      summary: 'Nueva cita médica registrada con justificante',
+      details: ['DNI/ID: 48112233Z'],
+    },
+    {
+      id: 'log-plan-1',
+      timestamp: '2026-11-17T10:00:00Z',
+      author: 'Directora (directora@ceippriv.es)',
+      schoolId: ownerSchool.id,
+      schoolName: ownerSchool.name,
+      scope: 'planner',
+      action: 'update',
+      entityName: 'Lunes 16 nov',
+      summary: 'Primer plato actualizado a Lentejas',
+    },
+  ];
+
+  const targetUserId = 'usr-owner-rgpd';
+  // Guardar empleados exclusivamente a través del servicio dedicado (nunca en el JSON general de colegios)
+  await upsertEmployeeRecord({
+    authUser: { id: targetUserId },
+    schoolId: ownerSchool.id,
+    employee: ownerSchool.employees[0],
+    isForeignSupportMode: false,
+    storageOverride: mem,
+  });
+  saveUserAppState(targetUserId, ownerState, mem);
+
+  // Verificar que `ceplus_db_*` (JSON general de colegios) NUNCA contiene datos de empleados
+  const storedGeneralJson = mem.getItem(getUserDatabaseKey(targetUserId)) ?? '';
+  assert.equal(storedGeneralJson.includes('Carmen Navarro Ruiz'), false);
+  assert.equal(storedGeneralJson.includes('48112233Z'), false);
+  assert.equal(storedGeneralJson.includes('justificante-medico.pdf'), false);
+  assert.equal(storedGeneralJson.includes('"employees"'), false);
+
+  const managedUser = {
+    id: targetUserId,
+    fullName: 'Directora Privacidad',
+    email: 'directora@ceippriv.es',
+    role: 'user' as const,
+    active: true,
+    createdAt: '2026-10-01T08:00:00Z',
+    schools: [{ id: ownerSchool.id, name: ownerSchool.name, code: ownerSchool.code, city: ownerSchool.city, totalDiners: 185 }],
+  };
+
+  // 1. Al cargar para Modo Soporte Remoto, NINGÚN dato de empleados ni logs 'employees' entra en memoria
+  const remoteLoaded = loadTargetUserWorkspaceLocal(managedUser, mem);
+  assert.equal(remoteLoaded.schools[0].employees?.length, 0);
+  assert.equal(
+    remoteLoaded.schools[0].auditLogs.some((l) => l.scope === 'employees'),
+    false
+  );
+  const serializedRemote = JSON.stringify(remoteLoaded);
+  assert.ok(!serializedRemote.includes('Carmen Navarro Ruiz'));
+  assert.ok(!serializedRemote.includes('48112233Z'));
+  assert.ok(!serializedRemote.includes('justificante-medico.pdf'));
+  assert.ok(serializedRemote.includes('Lentejas'));
+
+  // 2. El Superadmin edita el menú en remoto y guarda -> las fichas de Empleados y logs privados del titular NO se pierden
+  const remoteEdited = structuredClone(remoteLoaded);
+  remoteEdited.schools[0].menusByDate['2026-12-01'] = {
+    primeroId: INITIAL_RECIPES[0].id,
+    segundoId: null,
+    postreId: null,
+  };
+  remoteEdited.schools[0].auditLogs.unshift({
+    id: 'log-remote-support-1',
+    timestamp: '2026-12-01T11:00:00Z',
+    author: '[Soporte Admin] Pablo (pablorenzogil@gmail.com)',
+    schoolId: ownerSchool.id,
+    schoolName: ownerSchool.name,
+    scope: 'planner',
+    action: 'update',
+    entityName: 'Martes 1 dic',
+    summary: 'Ajuste de primer plato desde soporte remoto',
+  });
+
+  await saveTargetUserWorkspace(targetUserId, remoteEdited, mem);
+
+  // 3. Al recargar como el propio titular, el ajuste remoto se guarda, el JSON general sigue libre de PII de empleados y los empleados aislados siguen 100% intactos
+  const reloadedAsOwner = loadTargetUserWorkspaceLocal(managedUser, mem, {
+    stripEmployeesForRgpd: false,
+  });
+  assert.equal(reloadedAsOwner.schools[0].menusByDate['2026-12-01']?.primeroId, INITIAL_RECIPES[0].id);
+  assert.equal(
+    reloadedAsOwner.schools[0].auditLogs.some((l) => l.scope === 'employees'),
+    false
+  );
+  assert.ok(reloadedAsOwner.schools[0].auditLogs.some((l) => l.id === 'log-remote-support-1'));
+
+  const ownerEmployeesReloaded = await loadEmployeesBySchool(
+    { id: targetUserId },
+    { isForeignSupportMode: false, storageOverride: mem }
+  );
+  const ownerList = ownerEmployeesReloaded.employeesBySchool[ownerSchool.id] ?? [];
+  assert.equal(ownerList.length, 1);
+  assert.equal(ownerList[0].fullName, 'Carmen Navarro Ruiz');
+  assert.equal(ownerList[0].dni, '48112233Z');
+  assert.equal(ownerList[0].incidents.length, 1);
+
+  // Comprobar también helpers puros directamente
+  const strippedDirect = stripEmployeesForRemoteSupport(ownerState);
+  assert.equal(strippedDirect.schools[0].employees?.length, 0);
+  const remerged = mergeProtectedOwnerEmployees(strippedDirect, ownerState);
+  assert.equal(remerged.schools[0].employees?.length, 1);
+  assert.ok(remerged.schools[0].auditLogs.some((l) => l.id === 'log-emp-1'));
+  const remergedFromStorage = mergeStateWithStoredOwnerEmployees(targetUserId, strippedDirect, mem);
+  assert.equal(remergedFromStorage.schools[0].employees?.length, 0);
+});
+
+test('RGPD global audit and JSON export strictly exclude all employee-scoped entries', () => {
+  const mem = createMemoryStorage();
+  const ownerState = structuredClone(INITIAL_STATE);
+  ownerState.schools[0].auditLogs = [
+    {
+      id: 'emp-audit-secret',
+      timestamp: '2026-11-20T09:00:00Z',
+      author: 'Directora',
+      schoolId: ownerState.schools[0].id,
+      schoolName: ownerState.schools[0].name,
+      scope: 'employees',
+      action: 'create',
+      entityName: 'Luis Secret DNI 99887766A',
+      summary: 'Baja médica confidencial',
+    },
+    {
+      id: 'planner-audit-ok',
+      timestamp: '2026-11-20T10:00:00Z',
+      author: 'Directora',
+      schoolId: ownerState.schools[0].id,
+      schoolName: ownerState.schools[0].name,
+      scope: 'planner',
+      action: 'update',
+      entityName: 'Menú viernes',
+      summary: 'Cambio de postre a fruta de temporada',
+    },
+  ];
+  saveUserAppState('usr-rgpd-audit', ownerState, mem);
+
+  const cfg = createDefaultGlobalConfig('admin@ceplus.es');
+  cfg.adminAuditLogs.push({
+    id: 'admin-stray-emp',
+    timestamp: '2026-11-20T11:00:00Z',
+    author: 'Admin',
+    schoolId: 'global',
+    schoolName: 'Global',
+    scope: 'employees',
+    action: 'update',
+    entityName: 'Registro residual',
+    summary: 'No debería exportarse',
+  });
+
+  const storageLike = {
+    get length() {
+      return mem.store.size;
+    },
+    key(index: number) {
+      return Array.from(mem.store.keys())[index] ?? null;
+    },
+    getItem: (k: string) => mem.getItem(k),
+    setItem: (k: string, v: string) => mem.setItem(k, v),
+    removeItem: (k: string) => mem.removeItem(k),
+    clear: () => mem.store.clear(),
+  } as Storage;
+
+  const globalAudit = collectGlobalAuditEntries(cfg, storageLike);
+  assert.equal(globalAudit.some((r) => r.scope === 'employees'), false);
+  assert.equal(globalAudit.some((r) => r.entityName.includes('99887766A')), false);
+  assert.equal(globalAudit.some((r) => r.id === 'planner-audit-ok'), true);
+
+  const sanitizedCfg = sanitizeGlobalConfigForExport(cfg);
+  assert.equal(sanitizedCfg.adminAuditLogs.some((r) => r.scope === 'employees'), false);
+
+  const exportedJson = exportGlobalConfigJson(cfg);
+  assert.ok(!exportedJson.includes('admin-stray-emp'));
+  assert.ok(!exportedJson.includes('99887766A'));
+});
+
+test('employeesService syncs CRUD directly with Supabase public.empleados via auth.uid(), excludes employees from user_data/backups, falls back offline, and performs zero queries during foreign remote support', async () => {
+  const mem = createMemoryStorage();
+  const authUid = '55555555-5555-4555-8555-555555555555';
+  const schoolId = 'school-supabase-1';
+  const rowsById = new Map<string, SupabaseEmpleadoRow>();
+  const supabaseCalls: Array<{
+    op: 'select' | 'upsert' | 'delete';
+    table: string;
+    detail?: unknown;
+  }> = [];
+  let simulateOfflineError = false;
+
+  const mockEmpleadosClient: SupabaseEmpleadosClientLike = {
+    auth: {
+      async getUser() {
+        return { data: { user: { id: authUid } }, error: null };
+      },
+    },
+    from(table: string) {
+      assert.equal(table, EMPLEADOS_TABLE);
+      return {
+        select(columns: string) {
+          assert.equal(columns, EMPLEADOS_SELECT_COLUMNS);
+          return {
+            async eq(col: string, val: string) {
+              supabaseCalls.push({ op: 'select', table, detail: { col, val } });
+              if (simulateOfflineError) {
+                return { data: null, error: { message: 'Network offline' } };
+              }
+              assert.equal(col, 'user_id');
+              const matching = Array.from(rowsById.values()).filter(
+                (r) => r.user_id === val
+              );
+              return { data: matching, error: null };
+            },
+          };
+        },
+        async upsert(values, options) {
+          supabaseCalls.push({
+            op: 'upsert',
+            table,
+            detail: { values, onConflict: options?.onConflict },
+          });
+          if (simulateOfflineError) {
+            return { error: { message: 'Network offline' } };
+          }
+          const list = Array.isArray(values) ? values : [values];
+          for (const row of list) {
+            rowsById.set(row.id, structuredClone(row));
+          }
+          return { error: null };
+        },
+        delete() {
+          return {
+            eq(col1: string, val1: string) {
+              return {
+                async eq(col2: string, val2: string) {
+                  supabaseCalls.push({
+                    op: 'delete',
+                    table,
+                    detail: { [col1]: val1, [col2]: val2 },
+                  });
+                  if (simulateOfflineError) {
+                    return { error: { message: 'Network offline' } };
+                  }
+                  for (const [id, row] of Array.from(rowsById.entries())) {
+                    const match1 =
+                      (col1 === 'id' && row.id === val1) ||
+                      (col1 === 'colegio_id' && row.colegio_id === val1);
+                    const match2 = col2 === 'user_id' && row.user_id === val2;
+                    if (match1 && match2) {
+                      rowsById.delete(id);
+                    }
+                  }
+                  return { error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  // Verificar también que `user_data` (JSON general de colegios) nunca recibe `employees`
+  let lastUserDataUpsert: unknown = null;
+  const mockUserDataClient: SupabaseUserDataClientLike = {
+    from(table: string) {
+      assert.equal(table, 'user_data');
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                async single() {
+                  return { data: null, error: { code: 'PGRST116', message: '0 rows' } };
+                },
+              };
+            },
+          };
+        },
+        async upsert(values) {
+          lastUserDataUpsert = values.data;
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  setSupabaseEmployeesClientForTests(mockEmpleadosClient);
+  setSupabaseDbClientForTests(mockUserDataClient);
+
+  try {
+    const empId = generateEmployeeId();
+    assert.match(
+      empId,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    );
+
+    const newEmp = {
+      id: empId,
+      fullName: 'Elena Vargas López',
+      dni: '77665544K',
+      phone: '699887766',
+      category: 'Cocinero/a' as const,
+      hireDate: '2025-09-01',
+      incidents: [],
+      attachments: [
+        {
+          id: 'att-pdf-1',
+          fileName: 'contrato.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 2400,
+          dataUrl: 'data:application/pdf;base64,JVBERi0xLjQK',
+          uploadedAt: '2025-09-01T08:00:00Z',
+        },
+        {
+          id: 'att-xss-blocked',
+          fileName: 'evil.html',
+          mimeType: 'text/html',
+          sizeBytes: 100,
+          dataUrl: 'data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=',
+          uploadedAt: '2025-09-01T08:00:00Z',
+        },
+      ],
+    };
+
+    // 1. Mapeo exacto de las 10 columnas de `public.empleados` + saneo de adjuntos
+    const mappedRow = mapEmployeeToSupabaseRow(newEmp, authUid, schoolId);
+    assert.deepEqual(Object.keys(mappedRow).sort(), [
+      'adjuntos',
+      'categoria',
+      'colegio_id',
+      'dni',
+      'fecha_alta',
+      'id',
+      'incidencias',
+      'nombre',
+      'telefono',
+      'user_id',
+    ]);
+    assert.equal(mappedRow.adjuntos.length, 1);
+    assert.equal(mappedRow.adjuntos[0].fileName, 'contrato.pdf');
+    const roundTrip = mapSupabaseRowToEmployee(mappedRow);
+    assert.equal(roundTrip?.schoolId, schoolId);
+    assert.equal(roundTrip?.employee.fullName, 'Elena Vargas López');
+
+    // 2. Alta de empleado -> sincroniza con `public.empleados` usando `auth.uid()`
+    const addRes = await upsertEmployeeRecord({
+      authUser: { id: 'client-fallback-ignored' },
+      schoolId,
+      employee: newEmp,
+      isForeignSupportMode: false,
+      storageOverride: mem,
+    });
+    assert.equal(addRes.ok, true);
+    assert.equal(addRes.source, 'supabase');
+    assert.equal(rowsById.get(empId)?.user_id, authUid);
+    assert.equal(rowsById.get(empId)?.colegio_id, schoolId);
+
+    // 3. Edición + nueva cita médica con justificante -> upsert inmediato en `public.empleados`
+    const updatedEmp = {
+      ...newEmp,
+      phone: '611000222',
+      incidents: [
+        {
+          id: 'inc-med-1',
+          startDate: '2026-12-03',
+          type: 'Cita médica' as const,
+          notes: 'Analítica anual',
+          attachments: [
+            {
+              id: 'att-just-1',
+              fileName: 'justificante.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 1500,
+              dataUrl: 'data:application/pdf;base64,JVBERi0xLjQK',
+              uploadedAt: '2026-12-03T10:00:00Z',
+            },
+          ],
+          createdAt: '2026-12-03T10:00:00Z',
+        },
+      ],
+    };
+    const editRes = await upsertEmployeeRecord({
+      authUser: { id: authUid },
+      schoolId,
+      employee: updatedEmp,
+      isForeignSupportMode: false,
+      storageOverride: mem,
+    });
+    assert.equal(editRes.ok, true);
+    assert.equal(rowsById.get(empId)?.telefono, '611000222');
+    assert.equal(rowsById.get(empId)?.incidencias.length, 1);
+    assert.equal(rowsById.get(empId)?.incidencias[0].type, 'Cita médica');
+
+    // 4. Lectura desde `public.empleados` filtrada por `auth.uid()`
+    const loadRes = await loadEmployeesBySchool(
+      { id: authUid },
+      { isForeignSupportMode: false, storageOverride: mem }
+    );
+    assert.equal(loadRes.source, 'supabase');
+    assert.equal(loadRes.employeesBySchool[schoolId]?.length, 1);
+    assert.equal(loadRes.employeesBySchool[schoolId]?.[0].incidents.length, 1);
+
+    // 5. Modo sin conexión (error de red) -> fallback transparente al respaldo local aislado `ceplus_empleados_<uid>`
+    simulateOfflineError = true;
+    const offlineLoad = await loadEmployeesBySchool(
+      { id: authUid },
+      { isForeignSupportMode: false, storageOverride: mem }
+    );
+    assert.equal(offlineLoad.source, 'local');
+    assert.equal(offlineLoad.employeesBySchool[schoolId]?.[0].fullName, 'Elena Vargas López');
+    assert.ok(mem.getItem(getLocalEmployeesBackupKey(authUid))?.includes('Elena Vargas López'));
+    assert.equal(loadLocalEmployeesBackup(authUid, mem)[schoolId]?.length, 1);
+    simulateOfflineError = false;
+
+    // 6. RGPD estricto en Modo Soporte Remoto: CERO consultas a `public.empleados` en lectura y escritura
+    const callsBeforeSupport = supabaseCalls.length;
+    const supportLoad = await loadEmployeesBySchool(
+      { id: authUid },
+      { isForeignSupportMode: true, storageOverride: mem }
+    );
+    const supportUpsert = await upsertEmployeeRecord({
+      authUser: { id: authUid },
+      schoolId,
+      employee: updatedEmp,
+      isForeignSupportMode: true,
+      storageOverride: mem,
+    });
+    const supportDelete = await deleteEmployeeRecord({
+      authUser: { id: authUid },
+      schoolId,
+      employeeId: empId,
+      isForeignSupportMode: true,
+      storageOverride: mem,
+    });
+    assert.equal(supportLoad.source, 'blocked_rgpd');
+    assert.deepEqual(supportLoad.employeesBySchool, {});
+    assert.equal(supportUpsert.ok, false);
+    assert.equal(supportUpsert.source, 'blocked_rgpd');
+    assert.equal(supportDelete.ok, false);
+    assert.equal(supportDelete.source, 'blocked_rgpd');
+    assert.equal(
+      supabaseCalls.length,
+      callsBeforeSupport,
+      'En Modo Soporte Remoto NO debe ejecutarse ninguna consulta a public.empleados'
+    );
+
+    // 7. JSON general de colegios (`user_data.data` y `ceplus_db_*`) NUNCA contiene empleados
+    const stateWithAttemptedEmployees = structuredClone(INITIAL_STATE);
+    stateWithAttemptedEmployees.schools[0].employees = [updatedEmp];
+    assert.equal(
+      'employees' in stripEmployeesFromPersistedAppState(stateWithAttemptedEmployees).schools[0],
+      false
+    );
+    await saveCloudUserAppState(authUid, stateWithAttemptedEmployees, mem);
+    const cloudPayloadStr = JSON.stringify(lastUserDataUpsert);
+    const localDbStr = mem.getItem(getUserDatabaseKey(authUid)) ?? '';
+    assert.equal(cloudPayloadStr.includes('Elena Vargas'), false);
+    assert.equal(cloudPayloadStr.includes('77665544K'), false);
+    assert.equal(cloudPayloadStr.includes('"employees"'), false);
+    assert.equal(localDbStr.includes('Elena Vargas'), false);
+    assert.equal(localDbStr.includes('"employees"'), false);
+
+    // 8. Eliminación de empleado y limpieza por colegio en `public.empleados`
+    const delRes = await deleteEmployeeRecord({
+      authUser: { id: authUid },
+      schoolId,
+      employeeId: empId,
+      isForeignSupportMode: false,
+      storageOverride: mem,
+    });
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.source, 'supabase');
+    assert.equal(rowsById.size, 0);
+
+    // Reinsertar y borrar todos los empleados del colegio
+    await upsertEmployeeRecord({
+      authUser: { id: authUid },
+      schoolId,
+      employee: updatedEmp,
+      isForeignSupportMode: false,
+      storageOverride: mem,
+    });
+    assert.equal(rowsById.size, 1);
+    const delSchoolRes = await deleteSchoolEmployeesRecords({
+      authUser: { id: authUid },
+      schoolId,
+      isForeignSupportMode: false,
+      storageOverride: mem,
+    });
+    assert.equal(delSchoolRes.ok, true);
+    assert.equal(rowsById.size, 0);
+  } finally {
+    setSupabaseEmployeesClientForTests(null);
+    setSupabaseDbClientForTests(null);
+  }
+});
+
+test('employeeUtils real-time elapsed-to-today attendance excludes weekends, Spanish school calendar vacations/holidays, and future incidents', () => {
+  const cutoffDate = new Date(2026, 11, 14); // Lunes 14 de diciembre de 2026
+  const formatted = formatLongSpanishDate(cutoffDate);
+  assert.ok(formatted.includes('14'));
+  assert.ok(formatted.toLowerCase().includes('diciembre'));
+  assert.ok(formatted.includes('2026'));
+
+  const schoolWithLocalHoliday = {
+    ...DEFAULT_SCHOOL,
+    calendarConfig: createDefaultSchoolCalendarConfig(),
+    holidaysByDate: {
+      '2026-11-09': { type: 'festivo' as const, reason: 'Fiesta local' },
+    },
+  };
+  const effectiveHolidays = resolveSchoolHolidaysForYears(schoolWithLocalHoliday, [2026, 2027]);
+
+  // Del 1 sep al 14 dic 2026 hay 75 días L-V; restando Verano (1-7 sep = 5 L-V), 12 oct (L), 9 nov (L local), 8 dic (M) -> 67 días lectivos reales
+  const elapsedNoHolidays = getElapsedSchoolYearWorkingDays(cutoffDate, {}, 365);
+  const elapsedReal = getElapsedSchoolYearWorkingDays(cutoffDate, effectiveHolidays, 365);
+  assert.equal(elapsedNoHolidays, 75);
+  assert.equal(elapsedReal, 67);
+
+  const emp = normalizeEmployeesList([
+    {
+      id: 'emp-realtime-1',
+      fullName: 'Marta Real',
+      category: 'Cocinero/a',
+      hireDate: '2026-09-01',
+      phone: '600999888',
+      attachments: [],
+      incidents: [
+        {
+          id: 'inc-past-1',
+          startDate: '2026-10-05',
+          endDate: '2026-10-06',
+          type: 'Falta no justificada',
+          notes: '2 días',
+          attachments: [],
+          createdAt: '2026-10-06T09:00:00Z',
+        },
+        {
+          id: 'inc-spanning-cutoff',
+          startDate: '2026-12-14',
+          endDate: '2026-12-16',
+          type: 'Falta justificada',
+          notes: 'Parte que cruza la fecha de corte (solo cuenta el 14 dic hasta hoy)',
+          attachments: [],
+          createdAt: '2026-12-14T08:00:00Z',
+        },
+        {
+          id: 'inc-future-ignored',
+          startDate: '2026-12-21',
+          endDate: '2026-12-22',
+          type: 'Falta no justificada',
+          notes: 'Futura: no debe restar hasta hoy',
+          attachments: [],
+          createdAt: '2026-12-14T08:00:00Z',
+        },
+        {
+          id: 'inc-med-past',
+          startDate: '2026-11-20',
+          type: 'Cita médica',
+          notes: 'Especialista',
+          attachments: [],
+          createdAt: '2026-11-20T09:00:00Z',
+        },
+      ],
+    },
+  ])[0];
+
+  const realtimeSummary = calculateEmployeeAttendance(emp, {
+    baseMode: 'elapsed',
+    holidaysByDate: effectiveHolidays,
+    referenceDate: cutoffDate,
+  });
+
+  // Base = 67 días lectivos reales hasta hoy (NO 175 días del curso completo)
+  assert.equal(realtimeSummary.baseWorkingDays, 67);
+  assert.equal(realtimeSummary.unjustifiedDays, 2); // Futura 21-22 dic excluida
+  assert.equal(realtimeSummary.justifiedDays, 1); // Rango 14-16 dic acotado hasta 14 dic
+  assert.equal(realtimeSummary.totalAbsenceDays, 3);
+  assert.equal(realtimeSummary.medicalAppointmentsCount, 1);
+  // (67 - 3) / 67 = 95.522... -> 95.5%
+  assert.equal(realtimeSummary.attendancePercent, 95.5);
+});
+
+test('recipeImportUtils infers & persists productType, computes unified mean+10% grams, and single average dish cost', () => {
+  // Clasificación automática de tipo de producto
+  assert.equal(inferProductType('Pechuga de pollo', 'Carne blanca'), 'Carne');
+  assert.equal(inferProductType('Filete de merluza', 'Pescado blanco'), 'Pescado');
+  assert.equal(inferProductType('Pimentón dulce de la Vera', 'Verdura'), 'Especias');
+  assert.equal(inferProductType('Aceite de oliva virgen extra', 'Grasa'), 'Aceite/Condimento');
+  assert.equal(inferProductType('Macarrones integrales', 'Cereal/Patata'), 'Cereal/Pasta');
+  assert.equal(inferProductType('Lenteja pardina', 'Legumbre'), 'Legumbre');
+  assert.equal(inferProductType('Zanahoria fresca', 'Verdura'), 'Verdura');
+  assert.equal(inferProductType('Manzana Golden', 'Fruta'), 'Fruta');
+  assert.equal(inferProductType('Leche entera', 'Lácteo'), 'Lácteo');
+  // Respetar selección explícita editada por el usuario
+  assert.equal(inferProductType('Caldo especial', 'Verdura', 'Especias'), 'Especias');
+
+  // Cálculo silencioso de gramaje unificado: media(Inf, P1, P2) * 1.10 redondeado al entero
+  assert.equal(
+    computeUnifiedPortionGrams({ infantil: 45, primaria1: 60, primaria2: 75 }),
+    66
+  ); // media = 60 -> 60 * 1.1 = 66
+  assert.equal(
+    computeUnifiedPortionGrams({ infantil: 60, primaria1: 75, primaria2: 90 }),
+    83
+  ); // media = 75 -> 75 * 1.1 = 82.5 -> 83
+
+  const draft = {
+    tempId: 'draft-unified-1',
+    sourceDishName: 'Pollo al pimentón con arroz',
+    name: 'Pollo al pimentón con arroz',
+    course: 'Segundo' as const,
+    mainGroup: 'Carne blanca' as const,
+    technique: 'Guiso' as const,
+    steps: 'Cocinar el pollo con pimentón y acompañar con arroz.',
+    appccNotes: 'Centro >= 75 °C.',
+    selected: true,
+    ingredients: [
+      {
+        name: 'Contramuslo de pollo deshuesado',
+        grams: { infantil: 60, primaria1: 75, primaria2: 90 }, // unified = 83g
+        unit: 'kg' as const,
+        estimatedPricePerUnit: 6.0, // 0% merma -> 6.00 €/kg -> 0.083 * 6 = 0.498 €
+        wastePercent: 0,
+        nutritionalGroup: 'Carne blanca' as const,
+        season: 'Todo el año' as const,
+        allergens: [],
+      },
+      {
+        name: 'Pimentón dulce ahumado',
+        grams: { infantil: 2, primaria1: 3, primaria2: 4 }, // media 3 -> 3.3 -> 3g
+        unit: 'kg' as const,
+        estimatedPricePerUnit: 12.0, // 0% merma -> 0.003 * 12 = 0.036 €
+        wastePercent: 0,
+        nutritionalGroup: 'Verdura' as const,
+        productType: 'Especias' as const,
+        season: 'Todo el año' as const,
+        allergens: [],
+      },
+    ],
+  };
+
+  const stats = computeDraftUnifiedStats(draft, []);
+  // 0.498 + 0.036 = 0.534 €
+  assert.ok(Math.abs(stats.averageCost - 0.534) < 0.0001);
+
+  const commit = buildRecipeImportCommit([draft], [], 1700000000000);
+  assert.equal(commit.newIngredients.length, 2);
+  assert.equal(commit.newIngredients[0].productType, 'Carne');
+  assert.equal(commit.newIngredients[1].productType, 'Especias');
 });
 
 

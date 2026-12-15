@@ -17,6 +17,7 @@ import {
   cleanBase64Payload,
   parseGeminiJsonResponse,
 } from '../utils/geminiJsonUtils';
+import { inferProductType } from '../utils/recipeImportUtils';
 import { sanitizeTemplateHtml } from '../utils/technicalSheetTemplate';
 import { sanitizeMenuTemplateHtml } from '../utils/menuTemplate';
 import {
@@ -1026,6 +1027,11 @@ export async function generateRecipeSheet(params: {
             unit: { type: 'STRING', description: 'kg o L' },
             wastePercent: { type: 'NUMBER' },
             nutritionalGroup: { type: 'STRING' },
+            productType: {
+              type: 'STRING',
+              description:
+                'Carne, Pescado, Verdura, Fruta, Legumbre, Cereal/Pasta, Lácteo, Huevo, Especias, Aceite/Condimento u Otros',
+            },
             season: { type: 'STRING' },
             allergens: { type: 'ARRAY', items: { type: 'STRING' } },
             isLocal: { type: 'BOOLEAN' },
@@ -1138,8 +1144,15 @@ export async function generateRecipeSheet(params: {
               );
               const waste = Math.min(70, Math.max(0, Math.round(toSafeNumber(item.wastePercent))));
 
+              const rawName = String(item.name ?? '').trim();
+              const productType = inferProductType(
+                rawName,
+                nutritionalGroup,
+                typeof item.productType === 'string' ? item.productType : undefined
+              );
+
               return {
-                name: String(item.name ?? '').trim(),
+                name: rawName,
                 matchedIngredientId,
                 grams: {
                   infantil: gInf,
@@ -1150,6 +1163,7 @@ export async function generateRecipeSheet(params: {
                 unit,
                 wastePercent: waste,
                 nutritionalGroup,
+                productType,
                 season,
                 allergens,
                 isLocal: Boolean(item.isLocal),
@@ -1160,7 +1174,7 @@ export async function generateRecipeSheet(params: {
 
       if (normalizedIngredients.length === 0) {
         throw new GeminiServiceError(
-          'La IA no devolvió ingredientes válidos para la ficha técnica.',
+          'No se pudieron obtener ingredientes válidos para la ficha técnica.',
           'JSON_INVALID: Lista de ingredientes vacía.',
           502
         );
@@ -1470,11 +1484,11 @@ export async function analyzeMenuBaseTemplate(params: {
     '2. 5 COLUMNAS DE DÍAS EXACTAMENTE IGUALES: La tabla principal de Lunes a Viernes DEBE usar `table-layout: fixed; width: 100%;` con `<colgroup>` asignando exactamente el mismo ancho a las 5 columnas de días (por ejemplo `width: 20%` cada una, o si lleva columna izquierda de etiquetas de 10%, exactamente `width: 18%` cada una de Lunes a Viernes).',
     '3. SEGURIDAD: NO incluyas `<script>`, `<iframe>`, `@import`, fuentes remotas externas ni manejadores `on*`.',
     '4. MARCADORES DINÁMICOS OBLIGATORIOS (reemplaza el texto de ejemplo del modelo por estos tokens EXACTOS):',
-    '   - Cabecera limpia (NO incluyas código del centro ni ciudad/localidad): `{{logo_colegio}}`, `{{nombre_colegio}}`, `{{ilustracion_alimentos}}`, `{{mini_calendario}}` (y opcionalmente `{{rango_fechas_corto}}` o `{{rango_fechas}}`).',
+    '   - Cabecera limpia (NO incluyas código del centro ni ciudad/localidad): `{{logo_colegio}}`, `{{nombre_colegio}}`, `{{ilustracion_alimentos}}`, `{{leyenda_alergenos_visual}}`, `{{mini_calendario}}` (y opcionalmente `{{rango_fechas_corto}}` o `{{rango_fechas}}`).',
     '   - Fechas de cada columna: `{{lunes_fecha}}`, `{{martes_fecha}}`, `{{miercoles_fecha}}`, `{{jueves_fecha}}`, `{{viernes_fecha}}`',
     '   - Clases dinámicas de cada columna (para resaltar automáticamente días festivos): pon `class="{{lunes_clase}}"` (y martes/miercoles/jueves/viernes) en el `<td>` de cada día.',
-    '   - Platos y alérgenos: puedes usar `{{lunes_contenido}}`..`{{viernes_contenido}}` (si usas una celda vertical por día) O bien filas separadas usando `{{lunes_primero}}`..`{{viernes_primero}}`, `{{lunes_segundo}}`..`{{viernes_segundo}}`, `{{lunes_postre}}`..`{{viernes_postre}}` y `{{lunes_alergenos}}`..`{{viernes_alergenos}}`.',
-    '   - Pie de página: `{{leyenda_alergenos}}` y `{{notas_pie}}`.',
+    '   - Platos y alérgenos: puedes usar `{{filas_menu_semanal}}` (tabla moderna de Primero/Segundo/Postre con iconos de alérgenos SVG y festivos combinados), `{{lunes_contenido}}`..`{{viernes_contenido}}` O filas separadas `{{lunes_primero}}`..`{{viernes_primero}}`, `{{lunes_segundo}}`..`{{viernes_segundo}}`, `{{lunes_postre}}`..`{{viernes_postre}}`.',
+    '   - Pie de página limpio: únicamente `{{notas_pie}}` (la leyenda visual de alérgenos va en la cabecera con `{{leyenda_alergenos_visual}}`).',
     '5. SOPORTE PARA FESTIVOS: Incluye estilos CSS para `.ceplus-holiday-cell` (fondo suave diferenciado `#fffbeb` o tono coherente con el diseño) para que cuando un día sea FESTIVO / NO LECTIVO destaque visualmente.',
     'Devuelve únicamente JSON válido conforme al esquema.',
   ].join('\n');

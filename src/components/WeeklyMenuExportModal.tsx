@@ -1,15 +1,12 @@
 import {
   AlertCircle,
   BookmarkPlus,
-  Building2,
   CheckCircle2,
   FileDown,
   ImageDown,
   Loader2,
   Mail,
-  RotateCcw,
   Send,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
@@ -25,10 +22,6 @@ import {
   parseEmailRecipients,
   sendWeeklyMenuEmail,
 } from '../services/emailService';
-import {
-  GeminiServiceError,
-  generateSeasonalMenuIllustration,
-} from '../services/geminiService';
 import { CalendarWeekInfo } from '../utils/calendarDates';
 import {
   exportWeeklyMenuToJpg,
@@ -37,16 +30,15 @@ import {
 import {
   A4_LANDSCAPE_HEIGHT_PX,
   A4_LANDSCAPE_WIDTH_PX,
+  DEFAULT_MENU_FORMAT_ID,
+  HERO_MASCOTS,
+  MENU_FORMAT_OPTIONS,
+  MenuFormatId,
   buildWeeklyMenuPlainTextSummary,
   formatSpanishWeekDateRange,
+  getMenuFormatOption,
   renderWeeklyMenuHtml,
 } from '../utils/menuTemplate';
-import {
-  MENU_SEASON_LABELS,
-  MenuSeason,
-  detectSeasonFromMonth,
-  getPrimaryMonthOfWeek,
-} from '../utils/menuVisuals';
 
 interface WeeklyMenuExportModalProps {
   school: School;
@@ -56,7 +48,7 @@ interface WeeklyMenuExportModalProps {
   recipesMap: Map<string, Recipe>;
   ingredientsMap: Map<string, Ingredient>;
   onClose: () => void;
-  onGoToSchoolsTemplate: () => void;
+  onGoToSchoolsTemplate?: () => void;
   onSaveSchoolRecipients: (emails: string[]) => void;
   onLogMenuExport: (params: {
     format: 'PDF' | 'JPG' | 'Correo electrónico';
@@ -73,7 +65,6 @@ export function WeeklyMenuExportModal({
   recipesMap,
   ingredientsMap,
   onClose,
-  onGoToSchoolsTemplate,
   onSaveSchoolRecipients,
   onLogMenuExport,
 }: WeeklyMenuExportModalProps) {
@@ -110,55 +101,39 @@ export function WeeklyMenuExportModal({
   const [emailAttachmentFormat, setEmailAttachmentFormat] = useState<'pdf' | 'jpg'>('pdf');
   const [sendingEmail, setSendingEmail] = useState(false);
 
-  const detectedSeason = useMemo(
-    () => detectSeasonFromMonth(getPrimaryMonthOfWeek(weekInfo).month),
-    [weekInfo]
+  const [selectedFormat, setSelectedFormat] = useState<MenuFormatId>(
+    DEFAULT_MENU_FORMAT_ID
   );
-
-  const [selectedSeason, setSelectedSeason] = useState<MenuSeason>(detectedSeason);
-  const [aiFoodBannerSvg, setAiFoodBannerSvg] = useState<string | null>(null);
-  const [aiBannerTitle, setAiBannerTitle] = useState<string | null>(null);
-  const [generatingIllustration, setGeneratingIllustration] = useState(false);
-
-  const hasCustomTemplate = Boolean(school.menuTemplate?.isCustom);
-  const customTemplateSupportsBanner = Boolean(
-    school.menuTemplate?.html?.includes('{{ilustracion_alimentos}}')
-  );
-  const [useVisualDefaultLayout, setUseVisualDefaultLayout] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'error';
     text: string;
   } | null>(null);
 
-  const activeTemplateHtml =
-    hasCustomTemplate && !useVisualDefaultLayout
-      ? school.menuTemplate?.html
-      : undefined;
+  const activeFormatOption = useMemo(
+    () => getMenuFormatOption(selectedFormat),
+    [selectedFormat]
+  );
 
   const renderedHtml = useMemo(
     () =>
       renderWeeklyMenuHtml({
-        templateHtml: activeTemplateHtml,
+        formatId: selectedFormat,
         school,
         weekInfo,
         weekMenu,
         holidaysByDate,
         recipesMap,
         ingredientsMap,
-        seasonOverride: selectedSeason,
-        customFoodBannerSvg: aiFoodBannerSvg,
       }),
     [
-      activeTemplateHtml,
+      selectedFormat,
       school,
       weekInfo,
       weekMenu,
       holidaysByDate,
       recipesMap,
       ingredientsMap,
-      selectedSeason,
-      aiFoodBannerSvg,
     ]
   );
 
@@ -211,7 +186,7 @@ export function WeeklyMenuExportModal({
         weekRangeLabel,
         details: [
           `Archivo generado: ${asset.fileName}`,
-          `Plantilla aplicada: ${school.menuTemplate?.isCustom ? school.menuTemplate.name : 'Plantilla estándar A4 horizontal'}`,
+          `Plantilla aplicada: ${activeFormatOption.name}`,
         ],
       });
       setFeedback({
@@ -245,7 +220,7 @@ export function WeeklyMenuExportModal({
         weekRangeLabel,
         details: [
           `Imagen generada (escala 2x): ${asset.fileName}`,
-          `Plantilla aplicada: ${school.menuTemplate?.isCustom ? school.menuTemplate.name : 'Plantilla estándar A4 horizontal'}`,
+          `Plantilla aplicada: ${activeFormatOption.name}`,
         ],
       });
       setFeedback({
@@ -262,54 +237,6 @@ export function WeeklyMenuExportModal({
       });
     } finally {
       setExportingJpg(false);
-    }
-  };
-
-  const handleGenerateAiIllustration = async () => {
-    setFeedback(null);
-    setGeneratingIllustration(true);
-    try {
-      const dishesSample: string[] = [];
-      for (const dayKey of Object.keys(weekMenu.days) as Array<keyof typeof weekMenu.days>) {
-        const day = weekMenu.days[dayKey];
-        for (const id of [day.primeroId, day.segundoId, day.postreId]) {
-          if (!id) continue;
-          const recipe = recipesMap.get(id);
-          if (recipe && !dishesSample.includes(recipe.name)) {
-            dishesSample.push(recipe.name);
-          }
-        }
-      }
-
-      const generated = await generateSeasonalMenuIllustration({
-        season: selectedSeason,
-        schoolName: school.name,
-        dishesSample,
-      });
-
-      if (hasCustomTemplate && !customTemplateSupportsBanner) {
-        setUseVisualDefaultLayout(true);
-      }
-
-      setAiFoodBannerSvg(generated.svgMarkup);
-      setAiBannerTitle(generated.title);
-      setFeedback({
-        tone: 'success',
-        text: `Ilustración vectorial generada con IA: "${generated.title}". Lista para exportar en PDF y JPG.`,
-      });
-    } catch (err) {
-      const message =
-        err instanceof GeminiServiceError
-          ? err.userMessage
-          : err instanceof Error
-            ? err.message
-            : 'No se pudo generar la ilustración con IA en este momento.';
-      setFeedback({
-        tone: 'error',
-        text: message,
-      });
-    } finally {
-      setGeneratingIllustration(false);
     }
   };
 
@@ -446,7 +373,6 @@ export function WeeklyMenuExportModal({
   };
 
   const savedEmails = school.savedRecipientEmails ?? [];
-  const seasonsOrder: MenuSeason[] = ['primavera', 'verano', 'otono', 'invierno'];
 
   return (
     <div
@@ -469,28 +395,7 @@ export function WeeklyMenuExportModal({
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
               <span className="font-medium text-slate-700">{school.name}</span>
               <span aria-hidden="true">·</span>
-              <span>
-                {hasCustomTemplate
-                  ? `Formato base: ${school.menuTemplate?.name}`
-                  : 'Formato base: Plantilla limpia A4 horizontal'}
-              </span>
-              {!hasCustomTemplate && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    data-testid="quick-link-upload-school-template"
-                    onClick={() => {
-                      onClose();
-                      onGoToSchoolsTemplate();
-                    }}
-                    className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline"
-                  >
-                    <Building2 className="h-3 w-3" aria-hidden="true" />
-                    Subir formato propio en Colegios
-                  </button>
-                </>
-              )}
+              <span>Formato: {activeFormatOption.name}</span>
             </div>
           </div>
 
@@ -555,101 +460,57 @@ export function WeeklyMenuExportModal({
               Enviar por Correo Electrónico
             </button>
           </div>
-
-          <span className="font-mono text-[11px] tabular-nums text-slate-500">
-            A4 Horizontal (297 × 210 mm) · 1 hoja · 5 columnas iguales
-          </span>
         </div>
 
-        {/* Barra visual de temporada e ilustración con IA */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200/80 bg-white px-5 py-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Ilustración de temporada:
+        {/* Selector visual de Formato de menú (4 personajes prediseñados) */}
+        <div className="border-b border-slate-200/80 bg-white px-5 py-3">
+          <div className="mb-2">
+            <span className="text-xs font-semibold text-slate-800">
+              Formato de menú
             </span>
-            <div
-              className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5"
-              role="group"
-              aria-label="Seleccionar temporada de ilustración"
-            >
-              {seasonsOrder.map((seasonKey) => {
-                const isSelected = selectedSeason === seasonKey;
-                return (
-                  <button
-                    key={seasonKey}
-                    type="button"
-                    data-testid={`season-btn-${seasonKey}`}
-                    onClick={() => {
-                      setSelectedSeason(seasonKey);
-                      setAiFoodBannerSvg(null);
-                      setAiBannerTitle(null);
-                      if (hasCustomTemplate && !customTemplateSupportsBanner) {
-                        setUseVisualDefaultLayout(true);
-                      }
-                    }}
-                    className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                      isSelected
-                        ? 'bg-emerald-900 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {MENU_SEASON_LABELS[seasonKey]}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              data-testid="generate-ai-food-banner-btn"
-              onClick={() => void handleGenerateAiIllustration()}
-              disabled={generatingIllustration || exportingPdf || exportingJpg}
-              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
-            >
-              {generatingIllustration ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-              )}
-              {generatingIllustration
-                ? 'Generando ilustración...'
-                : 'Generar ilustración con IA'}
-            </button>
-
-            {aiFoodBannerSvg && (
-              <button
-                type="button"
-                data-testid="reset-ai-food-banner-btn"
-                onClick={() => {
-                  setAiFoodBannerSvg(null);
-                  setAiBannerTitle(null);
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                Restaurar diseño base
-              </button>
-            )}
           </div>
 
-          <div className="flex items-center gap-2 text-[11px] text-slate-500">
-            {aiBannerTitle && (
-              <span className="font-medium text-emerald-800">
-                IA activa: {aiBannerTitle}
-              </span>
-            )}
-            {hasCustomTemplate && (
-              <button
-                type="button"
-                data-testid="toggle-visual-default-layout-btn"
-                onClick={() => setUseVisualDefaultLayout((prev) => !prev)}
-                className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-              >
-                {useVisualDefaultLayout
-                  ? 'Usar formato propio del centro'
-                  : 'Ver diseño visual CEPlus'}
-              </button>
-            )}
+          <div
+            className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
+            role="group"
+            aria-label="Seleccionar formato de menú"
+            data-testid="menu-format-selector"
+          >
+            {MENU_FORMAT_OPTIONS.map((fmt) => {
+              const isSelected = selectedFormat === fmt.id;
+              const hero = HERO_MASCOTS[fmt.id];
+              const avatarDataUri = `data:image/svg+xml;utf8,${encodeURIComponent(
+                hero.avatarSvg
+              )}`;
+              return (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  data-testid={`menu-format-btn-${fmt.id}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedFormat(fmt.id)}
+                  className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-all ${
+                    isSelected
+                      ? 'border-emerald-800 bg-emerald-50/80 ring-1 ring-emerald-800/20 shadow-xs'
+                      : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 hover:bg-white'
+                  }`}
+                >
+                  <img
+                    src={avatarDataUri}
+                    alt=""
+                    aria-hidden="true"
+                    className="h-9 w-9 shrink-0 object-contain"
+                  />
+                  <span
+                    className={`truncate text-sm font-bold tracking-tight ${
+                      isSelected ? 'text-emerald-950' : 'text-slate-800'
+                    }`}
+                  >
+                    {fmt.name}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

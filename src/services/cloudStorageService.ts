@@ -8,7 +8,9 @@ import {
   saveUserAppState,
 } from '../utils/storage';
 import { isSeedAdminUser } from './authService';
+import { extractAndMigrateLegacyEmployees } from './employeesService';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
+import { stripEmployeesFromPersistedAppState } from '../utils/rgpdPrivacy';
 
 /**
  * ============================================================================
@@ -147,9 +149,12 @@ export async function loadCloudUserAppState(
 
     if (data && data.data && typeof data.data === 'object') {
       const normalized = normalizeIsolatedUserState(data.data, user);
-      saveUserAppState(user.id, normalized, storageOverride);
+      // Migrar empleados heredados si existieran en un JSON antiguo de user_data
+      extractAndMigrateLegacyEmployees(user.id, normalized.schools, storageOverride);
+      const cleanState = stripEmployeesFromPersistedAppState(normalized);
+      saveUserAppState(user.id, cleanState, storageOverride);
       return {
-        state: normalized,
+        state: cleanState,
         source: 'cloud',
       };
     }
@@ -176,8 +181,11 @@ export async function saveCloudUserAppState(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!userId) return { ok: false, error: 'Usuario no autenticado.' };
 
-  // Caché rápida local siempre sincronizada al instante
-  saveUserAppState(userId, state, storageOverride);
+  // RGPD: eliminar siempre el bloque de Empleados antes de persistir el JSON general de colegios
+  const sanitizedState = stripEmployeesFromPersistedAppState(state);
+
+  // Caché rápida local siempre sincronizada al instante (sin empleados)
+  saveUserAppState(userId, sanitizedState, storageOverride);
 
   if (!shouldUseRemoteSupabaseDb()) {
     return { ok: true };
@@ -189,7 +197,7 @@ export async function saveCloudUserAppState(
       .upsert(
         {
           user_id: userId,
-          data: state,
+          data: sanitizedState,
         },
         { onConflict: 'user_id' }
       );
@@ -214,8 +222,8 @@ export interface DebouncedCloudSaver {
 
 /**
  * Crea un sincronizador con debounce (1 segundo por defecto):
- * - Guarda inmediatamente en localStorage como caché rápida de respaldo.
- * - Agrupa modificaciones consecutivas en un único `upsert` en Supabase `user_data`.
+ * - Guarda inmediatamente en localStorage como caché rápida de respaldo (sin empleados).
+ * - Agrupa modificaciones consecutivas en un único `upsert` en Supabase `user_data` (sin empleados).
  */
 export function createDebouncedCloudSaver(
   delayMs: number = CLOUD_SYNC_DEBOUNCE_MS,
@@ -239,9 +247,10 @@ export function createDebouncedCloudSaver(
   return {
     schedule(userId: string, state: AppStateData) {
       if (!userId) return;
-      // Caché rápida local inmediata
-      saveUserAppState(userId, state, storageOverride);
-      pending = { userId, state };
+      const sanitizedState = stripEmployeesFromPersistedAppState(state);
+      // Caché rápida local inmediata (sin empleados)
+      saveUserAppState(userId, sanitizedState, storageOverride);
+      pending = { userId, state: sanitizedState };
       if (timer !== null) {
         clearTimeout(timer);
       }

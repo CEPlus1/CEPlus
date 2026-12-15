@@ -297,7 +297,7 @@ export function AdminBackupAuditTab({
                 Auditoría global de actividad
               </h2>
               <p className="text-xs text-slate-500">
-                Historial consolidado de cambios de administración y actividad de todos los centros escolares.
+                Historial consolidado de cambios de administración y actividad operativa de todos los centros (los registros de Empleados quedan excluidos por RGPD).
               </p>
             </div>
             <span className="font-mono text-xs tabular-nums text-slate-500">

@@ -1,5 +1,5 @@
 import {
-  AlertCircle,
+  BarChart3,
   CalendarClock,
   Camera,
   Download,
@@ -11,7 +11,6 @@ import {
   Phone,
   Plus,
   Search,
-  Stethoscope,
   Trash2,
   Upload,
   UserPlus,
@@ -29,21 +28,22 @@ import {
 } from '../types';
 import { formatDateKey } from '../utils/calendarDates';
 import {
-  AttendanceBaseMode,
   DEFAULT_SCHOOL_YEAR_WORKING_DAYS,
-  calculateEmployeeAttendance,
   formatFileSize,
   formatShortSpanishDate,
   getCurrentSchoolYearLabel,
-  getElapsedSchoolYearWorkingDays,
+  getSchoolYearStartDate,
   isSafeAttachmentDataUrl,
   sanitizeAttachmentFileName,
 } from '../utils/employeeUtils';
 import { processEmployeeAttachmentFile } from '../utils/imageUtils';
+import { resolveSchoolHolidaysForYears } from '../utils/spanishSchoolCalendar';
+import { generateEmployeeId } from '../services/employeesService';
 import {
   AttachmentPreviewModal,
   EmployeeIncidentsModal,
 } from './EmployeeIncidentsModal';
+import { EmployeeStatsModal } from './EmployeeStatsModal';
 
 interface EmployeesViewProps {
   school: School;
@@ -55,7 +55,7 @@ interface EmployeesViewProps {
     isEdit: boolean
   ) => void;
   onDeleteIncident: (employeeId: string, incidentId: string) => void;
-  onUpdateSchoolYearWorkingDays: (days: number) => void;
+  onUpdateSchoolYearWorkingDays?: (days: number) => void;
 }
 
 export function EmployeesView({
@@ -64,19 +64,17 @@ export function EmployeesView({
   onDeleteEmployee,
   onSaveIncident,
   onDeleteIncident,
-  onUpdateSchoolYearWorkingDays,
 }: EmployeesViewProps) {
   const employees = school.employees ?? [];
-  const holidaysByDate = school.holidaysByDate ?? {};
   const configuredWorkingDays =
     school.schoolYearWorkingDays ?? DEFAULT_SCHOOL_YEAR_WORKING_DAYS;
 
   const [categoryFilter, setCategoryFilter] = useState<'Todos' | EmployeeCategory>('Todos');
   const [search, setSearch] = useState('');
-  const [baseMode, setBaseMode] = useState<AttendanceBaseMode>('configured');
-  const [workingDaysDraft, setWorkingDaysDraft] = useState<string>(
-    String(configuredWorkingDays)
-  );
+
+  // Modal de Estadísticas bajo demanda (con fecha de corte en tiempo real al abrir)
+  const [isStatsOpen, setIsStatsOpen] = useState(false);
+  const [statsReferenceDate, setStatsReferenceDate] = useState<Date>(() => new Date());
 
   // Modal Alta / Edición de empleado
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -100,35 +98,29 @@ export function EmployeesView({
   const profileCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const schoolYearLabel = useMemo(() => getCurrentSchoolYearLabel(), []);
-  const elapsedWorkingDays = useMemo(
-    () =>
-      getElapsedSchoolYearWorkingDays(
-        new Date(),
-        holidaysByDate,
-        configuredWorkingDays
-      ),
-    [holidaysByDate, configuredWorkingDays]
-  );
+
+  // Calendario efectivo del centro (festivos nacionales, Semana Santa, Navidad, verano y locales)
+  const effectiveHolidaysByDate = useMemo(() => {
+    const startYear = getSchoolYearStartDate(statsReferenceDate).getFullYear();
+    return resolveSchoolHolidaysForYears(school, [startYear, startYear + 1]);
+  }, [school, statsReferenceDate]);
 
   const activeIncidentsEmployee = useMemo(
     () => employees.find((e) => e.id === incidentsEmployeeId) ?? null,
     [employees, incidentsEmployeeId]
   );
 
-  const summariesById = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof calculateEmployeeAttendance>>();
+  const categoryCounts = useMemo(() => {
+    const byCategory: Record<EmployeeCategory, number> = {
+      'Cocinero/a': 0,
+      'Ayudante de cocina': 0,
+      'Auxiliar de comedor': 0,
+    };
     for (const emp of employees) {
-      map.set(
-        emp.id,
-        calculateEmployeeAttendance(emp, {
-          configuredWorkingDays,
-          baseMode,
-          holidaysByDate,
-        })
-      );
+      byCategory[emp.category] = (byCategory[emp.category] ?? 0) + 1;
     }
-    return map;
-  }, [employees, configuredWorkingDays, baseMode, holidaysByDate]);
+    return byCategory;
+  }, [employees]);
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -148,35 +140,10 @@ export function EmployeesView({
       .sort((a, b) => a.fullName.localeCompare(b.fullName, 'es'));
   }, [employees, categoryFilter, search]);
 
-  const globalMetrics = useMemo(() => {
-    const total = employees.length;
-    let sumAttendance = 0;
-    let totalUnjustified = 0;
-    let totalMedical = 0;
-    const byCategory: Record<EmployeeCategory, number> = {
-      'Cocinero/a': 0,
-      'Ayudante de cocina': 0,
-      'Auxiliar de comedor': 0,
-    };
-
-    for (const emp of employees) {
-      byCategory[emp.category] = (byCategory[emp.category] ?? 0) + 1;
-      const sum = summariesById.get(emp.id);
-      if (sum) {
-        sumAttendance += sum.attendancePercent;
-        totalUnjustified += sum.unjustifiedDays;
-        totalMedical += sum.medicalAppointmentsCount;
-      }
-    }
-
-    return {
-      total,
-      avgAttendance: total > 0 ? Number((sumAttendance / total).toFixed(1)) : 100,
-      totalUnjustified,
-      totalMedical,
-      byCategory,
-    };
-  }, [employees, summariesById]);
+  const openStatsModal = () => {
+    setStatsReferenceDate(new Date());
+    setIsStatsOpen(true);
+  };
 
   const openCreateModal = () => {
     setEditingEmployee(null);
@@ -251,9 +218,7 @@ export function EmployeesView({
     }
 
     const payload: Employee = {
-      id:
-        editingEmployee?.id ??
-        `emp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: editingEmployee?.id ?? generateEmployeeId(),
       fullName: cleanName,
       dni: dni.trim() || undefined,
       phone: phone.trim(),
@@ -277,25 +242,16 @@ export function EmployeesView({
     document.body.removeChild(link);
   };
 
-  const handleCommitWorkingDays = () => {
-    const parsed = Math.round(Number(workingDaysDraft));
-    if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 365) {
-      onUpdateSchoolYearWorkingDays(parsed);
-    } else {
-      setWorkingDaysDraft(String(configuredWorkingDays));
-    }
-  };
-
   return (
-    <div className="space-y-6">
-      {/* Cabecera principal y acción primaria */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="space-y-4">
+      {/* Cabecera compacta y acción primaria */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
             Empleados — {school.name}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Control de personal de cocina y comedor, registro de faltas, citas médicas y justificantes del curso {schoolYearLabel}.
+          <p className="mt-0.5 text-sm text-slate-600">
+            Personal de cocina y comedor, fichas, incidencias y justificantes del curso {schoolYearLabel}.
           </p>
         </div>
 
@@ -303,90 +259,18 @@ export function EmployeesView({
           type="button"
           onClick={openCreateModal}
           data-testid="add-employee-btn"
-          className="inline-flex items-center justify-center gap-2 rounded-md bg-emerald-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-800 whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-emerald-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-800 whitespace-nowrap shrink-0"
         >
           <UserPlus className="h-4 w-4" aria-hidden="true" />
           Nuevo empleado
         </button>
       </div>
 
-      {/* KPIs del equipo (superficie plana, cifras tabulares) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3.5">
-          <p className="text-xs font-medium text-slate-500">Plantilla del centro</p>
-          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            {globalMetrics.total}
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500">
-            {globalMetrics.byCategory['Cocinero/a']} cocinero/a ·{' '}
-            {globalMetrics.byCategory['Ayudante de cocina']} ayudante ·{' '}
-            {globalMetrics.byCategory['Auxiliar de comedor']} auxiliar
-          </p>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3.5">
-          <p className="text-xs font-medium text-slate-500">
-            Asistencia media ({baseMode === 'elapsed' ? `${elapsedWorkingDays} d transcurridos` : `${configuredWorkingDays} d curso`})
-          </p>
-          <p
-            className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
-              globalMetrics.avgAttendance >= 95
-                ? 'text-emerald-800'
-                : globalMetrics.avgAttendance >= 85
-                  ? 'text-amber-700'
-                  : 'text-red-700'
-            }`}
-          >
-            {globalMetrics.avgAttendance.toFixed(1).replace('.', ',')}%
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500">
-            Curso escolar {schoolYearLabel}
-          </p>
-        </div>
-
-        <div
-          className={`rounded-lg border px-4 py-3.5 ${
-            globalMetrics.totalUnjustified > 0
-              ? 'border-red-200 bg-red-50/40'
-              : 'border-slate-200 bg-white'
-          }`}
-        >
-          <p className="text-xs font-medium text-slate-600">
-            Faltas no justificadas
-          </p>
-          <p
-            className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
-              globalMetrics.totalUnjustified > 0 ? 'text-red-700' : 'text-slate-900'
-            }`}
-          >
-            {globalMetrics.totalUnjustified}{' '}
-            <span className="text-sm font-medium">
-              {globalMetrics.totalUnjustified === 1 ? 'día' : 'días'}
-            </span>
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500">
-            {globalMetrics.totalUnjustified > 0
-              ? 'Requiere seguimiento de justificante'
-              : 'Sin faltas sin justificar'}
-          </p>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3.5">
-          <p className="text-xs font-medium text-slate-500">Citas médicas</p>
-          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F2942]">
-            {globalMetrics.totalMedical}
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500">
-            Registradas en el curso actual
-          </p>
-        </div>
-      </div>
-
-      {/* Barra de filtros por categoría + configuración de base de días lectivos */}
-      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          {/* Búsqueda */}
-          <div className="relative flex-1 max-w-sm">
+      {/* Barra superior de búsqueda + botón compacto de estadísticas + filtros por categoría */}
+      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3.5 lg:flex-row lg:items-center lg:justify-between">
+        {/* Búsqueda + icono pequeño de estadísticas */}
+        <div className="flex flex-1 items-center gap-2 max-w-md">
+          <div className="relative flex-1">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -401,98 +285,50 @@ export function EmployeesView({
             />
           </div>
 
-          {/* Filtro rápido por categoría laboral */}
-          <div
-            role="group"
-            aria-label="Filtrar por categoría laboral"
-            className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1"
+          <button
+            type="button"
+            onClick={openStatsModal}
+            title="Ver estadísticas de asistencia"
+            aria-label="Ver estadísticas de asistencia"
+            data-testid="open-employee-stats-btn"
+            className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 transition-colors hover:border-emerald-800/40 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-emerald-800"
           >
-            {(['Todos', ...EMPLOYEE_CATEGORIES] as const).map((cat) => {
-              const active = categoryFilter === cat;
-              const count =
-                cat === 'Todos'
-                  ? employees.length
-                  : globalMetrics.byCategory[cat] ?? 0;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-white text-[#0F2942] shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {cat}{' '}
-                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+            <BarChart3 className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
 
-        {/* Selector de referencia de días lectivos del curso */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs text-slate-600">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-slate-700">
-              Cálculo de asistencia del curso:
-            </span>
-            <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
+        {/* Filtro rápido por categoría laboral */}
+        <div
+          role="group"
+          aria-label="Filtrar por categoría laboral"
+          className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1"
+        >
+          {(['Todos', ...EMPLOYEE_CATEGORIES] as const).map((cat) => {
+            const active = categoryFilter === cat;
+            const count =
+              cat === 'Todos' ? employees.length : categoryCounts[cat] ?? 0;
+            return (
               <button
+                key={cat}
                 type="button"
-                onClick={() => setBaseMode('configured')}
-                className={`rounded px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
-                  baseMode === 'configured'
-                    ? 'bg-white text-slate-900 shadow-xs'
+                onClick={() => setCategoryFilter(cat)}
+                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-white text-[#0F2942] shadow-xs font-semibold'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Curso completo
+                {cat}{' '}
+                <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                  {count}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setBaseMode('elapsed')}
-                className={`rounded px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
-                  baseMode === 'elapsed'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Transcurridos ({elapsedWorkingDays} d)
-              </button>
-            </div>
-          </div>
-
-          {baseMode === 'configured' && (
-            <div className="flex items-center gap-2">
-              <label
-                htmlFor="school-working-days-input"
-                className="text-xs text-slate-500 whitespace-nowrap"
-              >
-                Días lectivos del curso:
-              </label>
-              <input
-                id="school-working-days-input"
-                type="number"
-                min={10}
-                max={365}
-                value={workingDaysDraft}
-                onChange={(e) => setWorkingDaysDraft(e.target.value)}
-                onBlur={handleCommitWorkingDays}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleCommitWorkingDays();
-                }}
-                className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-emerald-800 focus:outline-none"
-              />
-            </div>
-          )}
+            );
+          })}
         </div>
       </div>
 
-      {/* Listado de empleados */}
+      {/* Listado compacto de empleados */}
       {filteredEmployees.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
           <Users className="mx-auto h-9 w-9 text-slate-300" aria-hidden="true" />
@@ -503,7 +339,7 @@ export function EmployeesView({
           </h2>
           <p className="mt-1 text-xs text-slate-500">
             {employees.length === 0
-              ? 'Añade al personal de cocina y comedor para llevar el control de asistencia, faltas, citas médicas y justificantes.'
+              ? 'Añade al personal de cocina y comedor para gestionar sus fichas, incidencias y justificantes.'
               : 'Prueba a limpiar el buscador o cambiar la categoría seleccionada.'}
           </p>
           {employees.length === 0 && (
@@ -520,29 +356,22 @@ export function EmployeesView({
       ) : (
         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white overflow-hidden">
           {filteredEmployees.map((emp) => {
-            const sum = summariesById.get(emp.id)!;
-            const barColor =
-              sum.attendancePercent >= 95
-                ? 'bg-emerald-700'
-                : sum.attendancePercent >= 85
-                  ? 'bg-amber-500'
-                  : 'bg-red-600';
-            const percentTextColor =
-              sum.attendancePercent >= 95
-                ? 'text-emerald-800'
-                : sum.attendancePercent >= 85
-                  ? 'text-amber-700'
-                  : 'text-red-700';
+            const totalAttachmentsCount =
+              (emp.attachments ?? []).length +
+              (emp.incidents ?? []).reduce(
+                (acc, inc) => acc + (inc.attachments ?? []).length,
+                0
+              );
 
             return (
               <div
                 key={emp.id}
                 data-testid={`employee-row-${emp.id}`}
-                className="grid grid-cols-1 gap-4 px-5 py-4 transition-colors hover:bg-slate-50/70 lg:grid-cols-12 lg:items-center"
+                className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between"
               >
-                {/* Identidad y datos del empleado */}
-                <div className="min-w-0 lg:col-span-5">
-                  <div className="flex items-center gap-2.5">
+                {/* Identidad y datos esenciales del empleado */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                     <h2 className="truncate text-sm font-semibold text-slate-900">
                       {emp.fullName}
                     </h2>
@@ -563,7 +392,10 @@ export function EmployeesView({
                     {emp.phone && (
                       <>
                         <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                          <Phone className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                          <Phone
+                            className="h-3 w-3 text-slate-400"
+                            aria-hidden="true"
+                          />
                           {emp.phone}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -572,13 +404,16 @@ export function EmployeesView({
                     <span className="font-mono tabular-nums">
                       Alta {formatShortSpanishDate(emp.hireDate)}
                     </span>
-                    {sum.totalAttachmentsCount > 0 && (
+                    {totalAttachmentsCount > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
-                          <Paperclip className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                          {sum.totalAttachmentsCount}{' '}
-                          {sum.totalAttachmentsCount === 1
+                          <Paperclip
+                            className="h-3 w-3 text-slate-400"
+                            aria-hidden="true"
+                          />
+                          {totalAttachmentsCount}{' '}
+                          {totalAttachmentsCount === 1
                             ? 'justificante'
                             : 'justificantes'}
                         </span>
@@ -587,67 +422,8 @@ export function EmployeesView({
                   </div>
                 </div>
 
-                {/* Casilla compacta y visual de Asistencia (% del curso) */}
-                <div className="lg:col-span-4">
-                  <div
-                    data-testid={`attendance-box-${emp.id}`}
-                    className="rounded-md border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-slate-600">
-                        Asistencia curso ({sum.baseWorkingDays} d)
-                      </span>
-                      <span
-                        className={`font-mono font-bold tabular-nums ${percentTextColor}`}
-                      >
-                        {sum.attendancePercent.toFixed(1).replace('.', ',')}%
-                      </span>
-                    </div>
-
-                    <div
-                      className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200"
-                      role="progressbar"
-                      aria-valuenow={sum.attendancePercent}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label={`Asistencia de ${emp.fullName}: ${sum.attendancePercent}%`}
-                    >
-                      <div
-                        className={`h-full rounded-full transition-all ${barColor}`}
-                        style={{ width: `${Math.min(100, Math.max(0, sum.attendancePercent))}%` }}
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span
-                        className={
-                          sum.unjustifiedDays > 0
-                            ? 'inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-1.5 py-0.5 font-semibold text-red-700 font-mono tabular-nums'
-                            : 'text-slate-500 font-mono tabular-nums'
-                        }
-                      >
-                        {sum.unjustifiedDays > 0 && (
-                          <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        )}
-                        {sum.unjustifiedDays} d no justif. (
-                        {sum.unjustifiedPercent.toFixed(1).replace('.', ',')}%)
-                      </span>
-
-                      <span className="inline-flex items-center gap-1.5 text-slate-500 font-mono tabular-nums">
-                        <span>{sum.justifiedDays} d justif.</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1 text-[#0F2942] font-medium">
-                          <Stethoscope className="h-3 w-3" aria-hidden="true" />
-                          {sum.medicalAppointmentsCount}{' '}
-                          {sum.medicalAppointmentsCount === 1 ? 'cita' : 'citas'}
-                        </span>
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Acciones por fila */}
-                <div className="flex flex-nowrap items-center justify-end gap-1.5 lg:col-span-3">
+                {/* Accesos rápidos a incidencias y ficha */}
+                <div className="flex flex-nowrap items-center justify-end gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setIncidentsEmployeeId(emp.id)}
@@ -977,13 +753,24 @@ export function EmployeesView({
         </div>
       )}
 
+      {/* Modal bajo demanda de Estadísticas de Empleados (calculado hasta hoy) */}
+      {isStatsOpen && (
+        <EmployeeStatsModal
+          schoolName={school.name}
+          employees={employees}
+          effectiveHolidaysByDate={effectiveHolidaysByDate}
+          referenceDate={statsReferenceDate}
+          onClose={() => setIsStatsOpen(false)}
+        />
+      )}
+
       {/* Modal de faltas, citas médicas y justificantes */}
       {activeIncidentsEmployee && (
         <EmployeeIncidentsModal
           employee={activeIncidentsEmployee}
-          holidaysByDate={holidaysByDate}
+          holidaysByDate={effectiveHolidaysByDate}
           configuredWorkingDays={configuredWorkingDays}
-          baseMode={baseMode}
+          baseMode="elapsed"
           onClose={() => setIncidentsEmployeeId(null)}
           onSaveIncident={onSaveIncident}
           onDeleteIncident={onDeleteIncident}
