@@ -1,15 +1,17 @@
 import {
   AlertCircle,
+  Archive,
   ArrowRight,
   CheckCircle2,
   Download,
+  FileScan,
   FileText,
   ImageUp,
   Loader2,
   Plus,
   Printer,
   RefreshCw,
-  Sparkles,
+  Save,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,9 +19,10 @@ import { ChangeEvent, useMemo, useRef, useState } from 'react';
 import {
   DeliveryNoteData,
   DeliveryNoteItem,
+  DeliveryNoteSyncOverride,
+  DeliveryNoteSyncResult,
   DeliveryNoteUnit,
   Ingredient,
-  IngredientPriceUpdate,
   School,
 } from '../types';
 import { formatEuro, formatNumber } from '../utils/calculations';
@@ -27,7 +30,9 @@ import {
   buildDeliveryNoteCsv,
   suggestIngredientMatch,
 } from '../utils/deliveryNoteUtils';
+import { computeDeliveryNoteTotals } from '../utils/deliveryNotesArchive';
 import { prepareDeliveryNoteImage } from '../utils/imageUtils';
+import { inferProductType } from '../utils/recipeImportUtils';
 import {
   GeminiServiceError,
   analyzeDeliveryNoteImage,
@@ -37,12 +42,13 @@ import { CePlusLogo } from './CePlusLogo';
 interface DeliveryNoteDigitizerProps {
   school: School;
   ingredients: Ingredient[];
-  onApplyPriceUpdates: (params: {
-    supplierName: string;
-    documentNumber: string;
-    documentDate: string;
-    updates: IngredientPriceUpdate[];
-  }) => void;
+  onSaveDeliveryNote: (params: {
+    note: DeliveryNoteData;
+    imageDataUrl?: string | null;
+    fileName?: string;
+    overrides?: DeliveryNoteSyncOverride[];
+  }) => DeliveryNoteSyncResult | null;
+  onOpenHistory?: (selectedNoteId?: string) => void;
 }
 
 interface MatchRowState {
@@ -51,6 +57,7 @@ interface MatchRowState {
   unit: DeliveryNoteUnit;
   detectedUnitPrice: number;
   selected: boolean;
+  /** '' significa crear ingrediente nuevo; un ID existente actualiza ese ingrediente */
   ingredientId: string;
   targetPrice: string;
   confidence: number;
@@ -69,7 +76,8 @@ function createEmptyNote(): DeliveryNoteData {
 export function DeliveryNoteDigitizer({
   school,
   ingredients,
-  onApplyPriceUpdates,
+  onSaveDeliveryNote,
+  onOpenHistory,
 }: DeliveryNoteDigitizerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -83,12 +91,15 @@ export function DeliveryNoteDigitizer({
     message: string;
     technicalDetail?: string;
   } | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<{
+    message: string;
+    savedNoteId?: string;
+  } | null>(null);
 
   const [note, setNote] = useState<DeliveryNoteData>(createEmptyNote);
   const [hasAnalyzed, setHasAnalyzed] = useState(false);
 
-  // Estado del asistente de extrapolación a costes
+  // Estado del asistente de revisión detallada de emparejamiento
   const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [matchRows, setMatchRows] = useState<MatchRowState[]>([]);
 
@@ -102,12 +113,13 @@ export function DeliveryNoteDigitizer({
     [ingredients]
   );
 
-  const totalAmount = useMemo(
-    () =>
-      note.items.reduce(
-        (sum, item) => sum + (Number.isFinite(item.totalAmount) ? item.totalAmount : 0),
-        0
-      ),
+  const totals = useMemo(
+    () => computeDeliveryNoteTotals(note.items),
+    [note.items]
+  );
+
+  const validItemsCount = useMemo(
+    () => note.items.filter((it) => it.productName.trim().length > 0).length,
     [note.items]
   );
 
@@ -115,7 +127,7 @@ export function DeliveryNoteDigitizer({
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorState(null);
-    setSuccessMsg(null);
+    setSuccessBanner(null);
 
     try {
       const prepared = await prepareDeliveryNoteImage(file);
@@ -131,7 +143,7 @@ export function DeliveryNoteDigitizer({
     }
   };
 
-  const handleAnalyzeWithAI = async () => {
+  const handleAnalyzeDocument = async () => {
     if (!imagePayload) {
       setErrorState({ message: 'Sube primero la foto o imagen del albarán.' });
       return;
@@ -139,7 +151,7 @@ export function DeliveryNoteDigitizer({
 
     setAnalyzing(true);
     setErrorState(null);
-    setSuccessMsg(null);
+    setSuccessBanner(null);
 
     try {
       const analyzed = await analyzeDeliveryNoteImage({
@@ -156,6 +168,10 @@ export function DeliveryNoteDigitizer({
             ? it.unit
             : 'kg',
         unitPrice: Number(it.unitPrice) || 0,
+        vatPercent:
+          typeof it.vatPercent === 'number' && Number.isFinite(it.vatPercent)
+            ? it.vatPercent
+            : 0,
         totalAmount: Number(it.totalAmount) || 0,
       }));
 
@@ -167,11 +183,12 @@ export function DeliveryNoteDigitizer({
         items,
       });
       setHasAnalyzed(true);
-      setSuccessMsg(
-        items.length > 0
-          ? `Albarán analizado con IA: ${items.length} línea${items.length === 1 ? '' : 's'} detectada${items.length === 1 ? '' : 's'}. Revisa y corrige cualquier importe antes de exportar o actualizar precios.`
-          : 'Albarán analizado, pero no se detectaron líneas legibles. Puedes añadirlas manualmente en la tabla.'
-      );
+      setSuccessBanner({
+        message:
+          items.length > 0
+            ? `Albarán analizado: ${items.length} línea${items.length === 1 ? '' : 's'} detectada${items.length === 1 ? '' : 's'}. Revisa los importes y pulsa «Guardar albarán y sincronizar» para archivarlo y actualizar Ingredientes.`
+            : 'Albarán analizado, pero no se detectaron líneas legibles. Puedes añadirlas manualmente en la tabla.',
+      });
     } catch (err) {
       if (err instanceof GeminiServiceError) {
         setErrorState({
@@ -220,6 +237,12 @@ export function DeliveryNoteDigitizer({
             totalAmount: Number((item.quantity * num).toFixed(2)),
           };
         }
+        if (field === 'vatPercent') {
+          return {
+            ...item,
+            vatPercent: Math.min(100, num),
+          };
+        }
         if (field === 'totalAmount') {
           return {
             ...item,
@@ -243,6 +266,7 @@ export function DeliveryNoteDigitizer({
           quantity: 1,
           unit: 'kg',
           unitPrice: 0,
+          vatPercent: 0,
           totalAmount: 0,
         },
       ],
@@ -286,19 +310,64 @@ export function DeliveryNoteDigitizer({
     window.print();
   };
 
+  const buildSyncFeedbackMessage = (result: DeliveryNoteSyncResult): string => {
+    const parts: string[] = [];
+    if (result.createdCount > 0) {
+      parts.push(
+        `${result.createdCount} ingrediente${result.createdCount === 1 ? '' : 's'} nuevo${result.createdCount === 1 ? '' : 's'} añadido${result.createdCount === 1 ? '' : 's'}`
+      );
+    }
+    if (result.updatedCount > 0) {
+      parts.push(
+        `${result.updatedCount} ingrediente${result.updatedCount === 1 ? '' : 's'} actualizado${result.updatedCount === 1 ? '' : 's'}`
+      );
+    }
+    const syncSummary =
+      parts.length > 0
+        ? `Base de Ingredientes sincronizada: ${parts.join(' y ')}.`
+        : 'Albarán archivado correctamente.';
+
+    return `Albarán guardado en el histórico. ${syncSummary}`;
+  };
+
+  const handleDirectSaveAndSync = () => {
+    if (validItemsCount === 0) {
+      setErrorState({
+        message: 'Añade al menos una línea con nombre de producto antes de guardar el albarán.',
+      });
+      return;
+    }
+
+    setErrorState(null);
+    const result = onSaveDeliveryNote({
+      note,
+      imageDataUrl: previewUrl,
+      fileName,
+    });
+
+    if (!result) return;
+
+    setSuccessBanner({
+      message: buildSyncFeedbackMessage(result),
+      savedNoteId: result.archivedNote.id,
+    });
+  };
+
   const openCostWizard = () => {
     const validItems = note.items.filter(
-      (it) => it.productName.trim().length > 0 && it.unitPrice > 0
+      (it) => it.productName.trim().length > 0
     );
     const initialMatches: MatchRowState[] = validItems.map((it) => {
       const suggestion = suggestIngredientMatch(it.productName, ingredients);
+      const isStrongMatch =
+        Boolean(suggestion.ingredientId) && suggestion.confidence >= 0.55;
       return {
         itemId: it.id,
         productName: it.productName,
         unit: it.unit,
         detectedUnitPrice: it.unitPrice,
-        selected: Boolean(suggestion.ingredientId),
-        ingredientId: suggestion.ingredientId ?? '',
+        selected: true,
+        ingredientId: isStrongMatch ? suggestion.ingredientId ?? '' : '',
         targetPrice: it.unitPrice.toFixed(2),
         confidence: suggestion.confidence,
       };
@@ -307,40 +376,54 @@ export function DeliveryNoteDigitizer({
     setIsWizardOpen(true);
   };
 
-  const selectedUpdatesCount = matchRows.filter(
-    (r) =>
-      r.selected &&
-      r.ingredientId &&
-      Number.isFinite(parseFloat(r.targetPrice.replace(',', '.'))) &&
-      parseFloat(r.targetPrice.replace(',', '.')) > 0
+  const selectedSyncCount = matchRows.filter((r) => r.selected).length;
+  const selectedCreateCount = matchRows.filter(
+    (r) => r.selected && !r.ingredientId
+  ).length;
+  const selectedUpdateCount = matchRows.filter(
+    (r) => r.selected && Boolean(r.ingredientId)
   ).length;
 
-  const handleConfirmCostExtrapolation = () => {
-    const updates: IngredientPriceUpdate[] = [];
-    for (const row of matchRows) {
-      if (!row.selected || !row.ingredientId) continue;
+  const handleConfirmWizardSaveAndSync = () => {
+    const overrides: DeliveryNoteSyncOverride[] = matchRows.map((row) => {
+      if (!row.selected) {
+        return { itemId: row.itemId, mode: 'skip' };
+      }
       const parsedPrice = parseFloat(row.targetPrice.replace(',', '.'));
-      if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) continue;
-      updates.push({
-        ingredientId: row.ingredientId,
-        newPricePerUnit: Number(parsedPrice.toFixed(2)),
-        deliveryProductName: row.productName,
-      });
-    }
+      const validPrice =
+        Number.isFinite(parsedPrice) && parsedPrice >= 0
+          ? Number(parsedPrice.toFixed(2))
+          : row.detectedUnitPrice;
 
-    if (updates.length === 0) return;
+      if (row.ingredientId) {
+        return {
+          itemId: row.itemId,
+          mode: 'update',
+          ingredientId: row.ingredientId,
+          targetPrice: validPrice,
+        };
+      }
+      return {
+        itemId: row.itemId,
+        mode: 'create',
+        targetPrice: validPrice,
+      };
+    });
 
-    onApplyPriceUpdates({
-      supplierName: note.supplierName.trim() || 'Proveedor de albarán',
-      documentNumber: note.documentNumber.trim() || 'Sin número',
-      documentDate: note.documentDate.trim() || new Date().toISOString().slice(0, 10),
-      updates,
+    const result = onSaveDeliveryNote({
+      note,
+      imageDataUrl: previewUrl,
+      fileName,
+      overrides,
     });
 
     setIsWizardOpen(false);
-    setSuccessMsg(
-      `Precios actualizados en ${updates.length} ingrediente${updates.length === 1 ? '' : 's'}. Las fichas técnicas y costes del calendario se han recalculado automáticamente y el cambio consta en el Registro de cambios.`
-    );
+    if (!result) return;
+
+    setSuccessBanner({
+      message: buildSyncFeedbackMessage(result),
+      savedNoteId: result.archivedNote.id,
+    });
   };
 
   return (
@@ -401,19 +484,35 @@ export function DeliveryNoteDigitizer({
         </div>
       )}
 
-      {successMsg && (
-        <div className="no-print flex items-start justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
-          <div className="flex items-start gap-2">
+      {successBanner && (
+        <div
+          data-testid="delivery-note-sync-banner"
+          className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
             <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-700" aria-hidden="true" />
-            <span>{successMsg}</span>
+            <span>{successBanner.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setSuccessMsg(null)}
-            className="text-emerald-800 hover:underline shrink-0"
-          >
-            Ocultar
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {successBanner.savedNoteId && onOpenHistory && (
+              <button
+                type="button"
+                data-testid="open-saved-note-history-btn"
+                onClick={() => onOpenHistory(successBanner.savedNoteId)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100/60"
+              >
+                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                Ver en el histórico
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSuccessBanner(null)}
+              className="text-emerald-800 hover:underline shrink-0"
+            >
+              Ocultar
+            </button>
+          </div>
         </div>
       )}
 
@@ -426,7 +525,7 @@ export function DeliveryNoteDigitizer({
               1. Foto o escaneo del albarán
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Sube una fotografía del albarán de entrega (JPG, PNG o WebP) para extraer proveedor, fechas, cantidades y precios con IA.
+              Sube una fotografía del albarán de entrega (JPG, PNG o WebP) para extraer proveedor, fechas, cantidades y precios automáticamente.
             </p>
           </div>
 
@@ -486,19 +585,20 @@ export function DeliveryNoteDigitizer({
 
           <button
             type="button"
-            onClick={handleAnalyzeWithAI}
+            data-testid="analyze-delivery-note-btn"
+            onClick={handleAnalyzeDocument}
             disabled={!imagePayload || analyzing}
             className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-emerald-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {analyzing ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Analizando albarán con Gemini...
+                Analizando albarán...
               </>
             ) : (
               <>
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
-                Analizar albarán con IA
+                <FileScan className="h-4 w-4" aria-hidden="true" />
+                Analizar albarán
               </>
             )}
           </button>
@@ -530,28 +630,39 @@ export function DeliveryNoteDigitizer({
                 type="button"
                 onClick={handleExportCsv}
                 disabled={note.items.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Exportar Albarán (CSV)
+                CSV
               </button>
               <button
                 type="button"
                 onClick={handlePrintDeliveryNote}
                 disabled={note.items.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
               >
                 <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                Imprimir albarán
+                Imprimir
               </button>
               <button
                 type="button"
+                data-testid="review-delivery-note-sync-btn"
                 onClick={openCostWizard}
-                disabled={note.items.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
+                disabled={validItemsCount === 0}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                Extrapolación a Costes (Actualizar Ingredientes)
+                Revisar emparejamiento
+              </button>
+              <button
+                type="button"
+                data-testid="save-delivery-note-btn"
+                onClick={handleDirectSaveAndSync}
+                disabled={validItemsCount === 0}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                Guardar albarán y sincronizar
               </button>
             </div>
           </div>
@@ -622,7 +733,7 @@ export function DeliveryNoteDigitizer({
                 Aún no hay productos cargados en este albarán.
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Sube una foto a la izquierda y pulsa «Analizar albarán con IA», o añade líneas manualmente para revisar y actualizar costes.
+                Sube una foto a la izquierda y pulsa «Analizar albarán», o añade líneas manualmente para guardar el albarán y sincronizar ingredientes.
               </p>
             </div>
           ) : (
@@ -631,14 +742,17 @@ export function DeliveryNoteDigitizer({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/60 text-slate-500">
                     <th className="py-2.5 pl-5 pr-2 font-semibold">Artículo</th>
-                    <th className="px-2 py-2.5 text-right font-semibold w-24">
+                    <th className="px-2 py-2.5 text-right font-semibold w-22">
                       Cantidad
                     </th>
                     <th className="px-2 py-2.5 font-semibold w-20">Unidad</th>
-                    <th className="px-2 py-2.5 text-right font-semibold w-28">
+                    <th className="px-2 py-2.5 text-right font-semibold w-26">
                       Precio unit. (€)
                     </th>
-                    <th className="px-2 py-2.5 text-right font-semibold w-28">
+                    <th className="px-2 py-2.5 text-right font-semibold w-20">
+                      IVA (%)
+                    </th>
+                    <th className="px-2 py-2.5 text-right font-semibold w-26">
                       Importe (€)
                     </th>
                     <th className="no-print py-2.5 pl-2 pr-4 w-10">
@@ -704,6 +818,20 @@ export function DeliveryNoteDigitizer({
                       <td className="px-2 py-2">
                         <input
                           type="number"
+                          step="1"
+                          min="0"
+                          max="100"
+                          aria-label="IVA (%)"
+                          value={item.vatPercent ?? 0}
+                          onChange={(e) =>
+                            handleUpdateItem(item.id, 'vatPercent', e.target.value)
+                          }
+                          className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-right font-mono tabular-nums text-xs text-slate-900 focus:border-emerald-800 focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-2 py-2">
+                        <input
+                          type="number"
                           step="0.01"
                           min="0"
                           aria-label="Importe total"
@@ -742,22 +870,40 @@ export function DeliveryNoteDigitizer({
               Añadir línea
             </button>
 
-            <div className="ml-auto flex items-baseline gap-3">
-              <span className="text-xs font-medium text-slate-500">
-                Importe total albarán
-              </span>
-              <span
-                data-testid="delivery-note-total"
-                className="font-mono text-base font-bold tabular-nums text-emerald-950"
-              >
-                {formatEuro(totalAmount)}
-              </span>
+            <div className="ml-auto flex flex-wrap items-baseline gap-4">
+              {totals.vatAmount > 0 && (
+                <div className="flex items-baseline gap-3 text-xs text-slate-500">
+                  <span>
+                    Base:{' '}
+                    <strong className="font-mono text-slate-700">
+                      {formatEuro(totals.subtotalAmount)}
+                    </strong>
+                  </span>
+                  <span>
+                    IVA:{' '}
+                    <strong className="font-mono text-slate-700">
+                      {formatEuro(totals.vatAmount)}
+                    </strong>
+                  </span>
+                </div>
+              )}
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-xs font-medium text-slate-500">
+                  Importe total albarán
+                </span>
+                <span
+                  data-testid="delivery-note-total"
+                  className="font-mono text-base font-bold tabular-nums text-emerald-950"
+                >
+                  {formatEuro(totals.totalAmount)}
+                </span>
+              </div>
             </div>
           </div>
         </section>
       </div>
 
-      {/* Asistente modal de Extrapolación a Costes (Emparejamiento con Ingredientes) */}
+      {/* Asistente modal de revisión de emparejamiento y sincronización */}
       {isWizardOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
@@ -772,10 +918,10 @@ export function DeliveryNoteDigitizer({
                   id="cost-wizard-title"
                   className="font-display text-lg font-bold text-slate-900"
                 >
-                  Extrapolación a costes — Actualizar ingredientes
+                  Guardar albarán y sincronizar ingredientes
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Vincula cada línea del albarán con su ingrediente en la base de datos. Al confirmar se actualizarán precios, escandallos de fichas técnicas, costes del calendario y el Registro de cambios.
+                  Revisa qué productos actualizarán un ingrediente existente (precio y proveedor) y cuáles se crearán como ingredientes nuevos en la base de datos. El albarán se guardará automáticamente en el histórico.
                 </p>
               </div>
               <button
@@ -791,7 +937,7 @@ export function DeliveryNoteDigitizer({
             <div className="overflow-y-auto p-6">
               {matchRows.length === 0 ? (
                 <p className="text-sm text-slate-600">
-                  No hay líneas con nombre y precio unitario mayor que 0 € para emparejar.
+                  No hay líneas con nombre de producto para sincronizar.
                 </p>
               ) : (
                 <div className="overflow-x-auto rounded-md border border-slate-200">
@@ -799,22 +945,22 @@ export function DeliveryNoteDigitizer({
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
                         <th className="py-2.5 pl-3 pr-2 w-10 text-center font-semibold">
-                          Act.
+                          Sinc.
                         </th>
                         <th className="px-3 py-2.5 font-semibold">
                           Producto en albarán
                         </th>
                         <th className="px-3 py-2.5 font-semibold">
-                          Ingrediente en base de datos
+                          Acción en Ingredientes
                         </th>
                         <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
                           Precio actual
                         </th>
                         <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap w-32">
-                          Nuevo precio (€)
+                          Precio albarán (€)
                         </th>
                         <th className="py-2.5 pl-2 pr-3 text-right font-semibold whitespace-nowrap">
-                          Variación
+                          Estado
                         </th>
                       </tr>
                     </thead>
@@ -834,6 +980,7 @@ export function DeliveryNoteDigitizer({
                                 matchedIng.pricePerUnit) *
                               100
                             : null;
+                        const inferredType = inferProductType(row.productName);
 
                         return (
                           <tr
@@ -862,11 +1009,6 @@ export function DeliveryNoteDigitizer({
                               </div>
                               <div className="font-mono text-[11px] text-slate-500">
                                 Albarán: {formatEuro(row.detectedUnitPrice)}/{row.unit}
-                                {row.unit === 'ud' && (
-                                  <span className="ml-1.5 text-amber-700 font-sans font-medium">
-                                    (Verifica equivalencia €/kg o €/L)
-                                  </span>
-                                )}
                               </div>
                             </td>
                             <td className="px-3 py-2.5">
@@ -881,7 +1023,7 @@ export function DeliveryNoteDigitizer({
                                         ? {
                                             ...r,
                                             ingredientId: nextId,
-                                            selected: Boolean(nextId),
+                                            selected: true,
                                           }
                                         : r
                                     )
@@ -889,10 +1031,12 @@ export function DeliveryNoteDigitizer({
                                 }}
                                 className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-emerald-800 focus:outline-none"
                               >
-                                <option value="">— No vincular —</option>
+                                <option value="">
+                                  + Crear ingrediente nuevo ({inferredType})
+                                </option>
                                 {sortedIngredients.map((ing) => (
                                   <option key={ing.id} value={ing.id}>
-                                    {ing.name} ({formatEuro(ing.pricePerUnit)}/{ing.unit})
+                                    Actualizar: {ing.name} ({formatEuro(ing.pricePerUnit)}/{ing.unit})
                                   </option>
                                 ))}
                               </select>
@@ -900,7 +1044,7 @@ export function DeliveryNoteDigitizer({
                             <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                               {matchedIng
                                 ? `${formatEuro(matchedIng.pricePerUnit)}/${matchedIng.unit}`
-                                : '—'}
+                                : 'Nuevo'}
                             </td>
                             <td className="px-3 py-2.5">
                               <div className="flex items-center justify-end gap-1">
@@ -911,7 +1055,7 @@ export function DeliveryNoteDigitizer({
                                 <input
                                   type="number"
                                   step="0.01"
-                                  min="0.01"
+                                  min="0"
                                   value={row.targetPrice}
                                   onChange={(e) =>
                                     setMatchRows((prev) =>
@@ -927,7 +1071,11 @@ export function DeliveryNoteDigitizer({
                               </div>
                             </td>
                             <td className="py-2.5 pl-2 pr-3 text-right font-mono tabular-nums whitespace-nowrap">
-                              {diffPercent === null ? (
+                              {!matchedIng ? (
+                                <span className="rounded bg-emerald-50 px-2 py-0.5 font-sans text-[11px] font-semibold text-emerald-800 border border-emerald-200/80">
+                                  Nuevo
+                                </span>
+                              ) : diffPercent === null ? (
                                 <span className="text-slate-400">—</span>
                               ) : Math.abs(diffPercent) < 0.05 ? (
                                 <span className="text-slate-500">0,0 %</span>
@@ -953,13 +1101,16 @@ export function DeliveryNoteDigitizer({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-6 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-6 py-4">
               <span className="text-xs text-slate-500">
                 <strong className="font-mono text-slate-900">
-                  {selectedUpdatesCount}
+                  {selectedCreateCount}
                 </strong>{' '}
-                ingrediente{selectedUpdatesCount === 1 ? '' : 's'} seleccionado
-                {selectedUpdatesCount === 1 ? '' : 's'} para actualizar
+                nuevo{selectedCreateCount === 1 ? '' : 's'} ·{' '}
+                <strong className="font-mono text-slate-900">
+                  {selectedUpdateCount}
+                </strong>{' '}
+                actualizado{selectedUpdateCount === 1 ? '' : 's'}
               </span>
               <div className="flex items-center gap-2.5">
                 <button
@@ -971,11 +1122,11 @@ export function DeliveryNoteDigitizer({
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmCostExtrapolation}
-                  disabled={selectedUpdatesCount === 0}
+                  onClick={handleConfirmWizardSaveAndSync}
+                  disabled={selectedSyncCount === 0}
                   className="rounded-md bg-emerald-900 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >
-                  Confirmar y actualizar costes
+                  Confirmar y guardar albarán
                 </button>
               </div>
             </div>

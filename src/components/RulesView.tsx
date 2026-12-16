@@ -188,7 +188,7 @@ export function RulesView({
         </div>
       </div>
 
-      {/* Subida y Análisis Documental con IA + Historial de documentos aplicados */}
+      {/* Subida y Análisis Documental + Historial de documentos aplicados */}
       {allowNormativePdfAI ? (
         <NormativeDocumentImporter
           schoolName={schoolName}
@@ -201,7 +201,7 @@ export function RulesView({
           data-testid="normative-ai-disabled-notice"
           className="rounded-lg border border-slate-200 bg-slate-50 px-5 py-4 text-xs text-slate-600"
         >
-          El análisis automático de normativas PDF con IA está desactivado actualmente por el administrador de la plataforma. Puedes seguir editando o añadiendo reglas manualmente.
+          La importación y análisis automático de documentos normativos está desactivada actualmente por el administrador de la plataforma. Puedes seguir editando o añadiendo reglas manualmente.
         </div>
       )}
 

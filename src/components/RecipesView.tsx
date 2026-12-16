@@ -1,7 +1,7 @@
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronRight,
-  LayoutTemplate,
   ListPlus,
   Plus,
   Search,
@@ -31,8 +31,6 @@ import {
 } from '../utils/calculations';
 import { BulkRecipeImportModal } from './BulkRecipeImportModal';
 import { AllergenIconImg, RecipeDetailModal } from './RecipeDetailModal';
-import { RecipeTemplateExportModal } from './RecipeTemplateExportModal';
-import { TemplateConfiguratorModal } from './TemplateConfiguratorModal';
 
 interface RecipesViewProps {
   school: School | null;
@@ -86,14 +84,13 @@ export function RecipesView({
   onBulkImportRecipes,
   onSaveTechnicalSheetTemplate,
 }: RecipesViewProps) {
-  const [courseFilter, setCourseFilter] = useState<'Todos' | CourseType>('Todos');
+  const [courseFilter, setCourseFilter] = useState<'Todos' | CourseType>('Primero');
   const [search, setSearch] = useState('');
   const [viewingRecipeId, setViewingRecipeId] = useState<string | null>(null);
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
+  const [confirmDeleteRecipeId, setConfirmDeleteRecipeId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState<boolean>(false);
-  const [isTemplateConfigOpen, setIsTemplateConfigOpen] = useState<boolean>(false);
-  const [exportingRecipe, setExportingRecipe] = useState<Recipe | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const lastBulkSignalRef = useRef<number>(0);
 
@@ -254,6 +251,27 @@ export function RecipesView({
     ? getRecipeAllergens(editingRecipe, ingredientsMap)
     : [];
 
+  const handleConfirmDeleteRecipe = (recipe: Recipe) => {
+    const wasInMenu = usedRecipeIds.has(recipe.id);
+    onDeleteRecipe(recipe.id);
+    setConfirmDeleteRecipeId(null);
+    if (viewingRecipeId === recipe.id) {
+      setViewingRecipeId(null);
+    }
+    setFeedbackBanner(
+      wasInMenu
+        ? `Se ha eliminado «${recipe.name}» del recetario y se han vaciado sus huecos en el planificador de menús (se muestra alerta de plato pendiente).`
+        : `Se ha eliminado «${recipe.name}» del recetario.`
+    );
+  };
+
+  const courseTabs: Array<{ id: 'Todos' | CourseType; label: string }> = [
+    { id: 'Primero', label: 'Primeros platos' },
+    { id: 'Segundo', label: 'Segundos platos' },
+    { id: 'Postre', label: 'Postres' },
+    { id: 'Todos', label: `Todos (${recipes.length})` },
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
@@ -262,10 +280,10 @@ export function RecipesView({
             Recetario y fichas técnicas
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Escandallos con gramajes netos por tramo de edad, cálculo automático de costes por ración, alérgenos y notas APPCC.
+            Escandallos con cálculo automático de costes por ración, alérgenos, notas APPCC y fichas técnicas de cocina.
           </p>
         </div>
-        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {allowBulkRecipeImport && (
             <button
               type="button"
@@ -277,14 +295,6 @@ export function RecipesView({
               Importar lista de platos
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setIsTemplateConfigOpen(true)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-emerald-800 whitespace-nowrap shrink-0"
-          >
-            <LayoutTemplate className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
-            Configurar Plantilla de Ficha Técnica
-          </button>
           <button
             type="button"
             onClick={openCreateModal}
@@ -318,24 +328,25 @@ export function RecipesView({
         <div
           role="tablist"
           aria-label="Filtrar por tipo de plato"
-          className="inline-flex items-center gap-1 rounded-md bg-slate-100 p-1 self-start"
+          className="inline-flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1 self-start"
         >
-          {(['Todos', ...COURSE_TYPES] as const).map((tab) => {
-            const active = courseFilter === tab;
+          {courseTabs.map((tab) => {
+            const active = courseFilter === tab.id;
             return (
               <button
-                key={tab}
+                key={tab.id}
                 type="button"
                 role="tab"
+                data-testid={`recipes-tab-${tab.id}`}
                 aria-selected={active}
-                onClick={() => setCourseFilter(tab)}
+                onClick={() => setCourseFilter(tab.id)}
                 className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {tab === 'Todos' ? `Todos (${recipes.length})` : tab}
+                {tab.label}
               </button>
             );
           })}
@@ -376,7 +387,7 @@ export function RecipesView({
         ) : (
           <div>
             {/* Cabecera de columnas (escritorio) */}
-            <div className="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_92px_132px_74px_20px] lg:grid-cols-[minmax(0,1fr)_92px_132px_148px_76px_20px] items-center gap-3 border-b border-slate-200 bg-slate-50/40 px-4 py-1.5 text-[11px] font-semibold text-slate-500">
+            <div className="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_92px_132px_74px_56px] lg:grid-cols-[minmax(0,1fr)_92px_132px_148px_76px_56px] items-center gap-3 border-b border-slate-200 bg-slate-50/40 px-4 py-1.5 text-[11px] font-semibold text-slate-500">
               <span>Plato</span>
               <span>Categoría</span>
               <span className="hidden lg:block">Grupo</span>
@@ -392,6 +403,8 @@ export function RecipesView({
                 const orderedAllergens = ALLERGENS.map((a) => a.id).filter(
                   (id) => rawAllergens.includes(id)
                 );
+                const isConfirmingRowDelete = confirmDeleteRecipeId === recipe.id;
+                const isRowUsedInMenu = usedRecipeIds.has(recipe.id);
                 const courseToneClass =
                   recipe.course === 'Primero'
                     ? 'text-emerald-900'
@@ -401,64 +414,134 @@ export function RecipesView({
 
                 return (
                   <li key={recipe.id}>
-                    <button
-                      type="button"
-                      data-testid={`recipe-row-${recipe.id}`}
-                      onClick={() => setViewingRecipeId(recipe.id)}
-                      className="group grid w-full grid-cols-[minmax(0,1fr)_auto_auto_16px] sm:grid-cols-[minmax(0,1fr)_92px_132px_74px_20px] lg:grid-cols-[minmax(0,1fr)_92px_132px_148px_76px_20px] items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-emerald-50/45 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-800"
-                    >
-                      {/* Nombre del plato */}
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-slate-900 group-hover:text-emerald-950">
-                          {recipe.name}
-                        </div>
-                        <div className="sm:hidden truncate text-[11px] text-slate-500">
-                          <span className={`font-medium ${courseToneClass}`}>
-                            {recipe.course}
-                          </span>
-                          <span className="mx-1" aria-hidden="true">·</span>
-                          <span>{recipe.mainGroup}</span>
-                        </div>
-                      </div>
-
-                      {/* Categoría (Primero / Segundo / Postre) */}
-                      <span
-                        className={`hidden sm:block truncate text-xs font-medium ${courseToneClass}`}
+                    <div className="flex items-center transition-colors hover:bg-emerald-50/45">
+                      <button
+                        type="button"
+                        data-testid={`recipe-row-${recipe.id}`}
+                        onClick={() => {
+                          setConfirmDeleteRecipeId(null);
+                          setViewingRecipeId(recipe.id);
+                        }}
+                        className="group grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto_auto_16px] sm:grid-cols-[minmax(0,1fr)_92px_132px_74px_20px] lg:grid-cols-[minmax(0,1fr)_92px_132px_148px_76px_20px] items-center gap-3 py-2 pl-4 pr-2 text-left focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-800"
                       >
-                        {recipe.course}
-                      </span>
+                        {/* Nombre del plato */}
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-slate-900 group-hover:text-emerald-950">
+                            {recipe.name}
+                          </div>
+                          <div className="sm:hidden truncate text-[11px] text-slate-500">
+                            <span className={`font-medium ${courseToneClass}`}>
+                              {recipe.course}
+                            </span>
+                            <span className="mx-1" aria-hidden="true">·</span>
+                            <span>{recipe.mainGroup}</span>
+                          </div>
+                        </div>
 
-                      {/* Grupo nutricional */}
-                      <span className="hidden lg:block truncate text-xs text-slate-500">
-                        {recipe.mainGroup}
-                      </span>
+                        {/* Categoría (Primero / Segundo / Postre) */}
+                        <span
+                          className={`hidden sm:block truncate text-xs font-medium ${courseToneClass}`}
+                        >
+                          {recipe.course}
+                        </span>
 
-                      {/* Iconos pequeños de alérgenos */}
-                      <div className="flex items-center justify-end gap-1 min-w-0">
-                        {orderedAllergens.length === 0 ? (
-                          <span className="text-[11px] text-slate-400">—</span>
-                        ) : (
-                          orderedAllergens.map((allergenId) => (
-                            <AllergenIconImg
-                              key={allergenId}
-                              allergenId={allergenId}
-                              size={17}
-                            />
-                          ))
-                        )}
+                        {/* Grupo nutricional */}
+                        <span className="hidden lg:block truncate text-xs text-slate-500">
+                          {recipe.mainGroup}
+                        </span>
+
+                        {/* Iconos pequeños de alérgenos */}
+                        <div className="flex items-center justify-end gap-1 min-w-0">
+                          {orderedAllergens.length === 0 ? (
+                            <span className="text-[11px] text-slate-400">—</span>
+                          ) : (
+                            orderedAllergens.map((allergenId) => (
+                              <AllergenIconImg
+                                key={allergenId}
+                                allergenId={allergenId}
+                                size={17}
+                              />
+                            ))
+                          )}
+                        </div>
+
+                        {/* Coste Primaria 1 */}
+                        <span className="text-right font-mono text-xs font-semibold tabular-nums text-emerald-900 whitespace-nowrap">
+                          {formatEuro(costs.primaria1)}
+                        </span>
+
+                        {/* Indicador sutil de apertura */}
+                        <ChevronRight
+                          className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-700 justify-self-end"
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      {/* Acción directa de eliminar en la fila */}
+                      <div className="shrink-0 pr-3">
+                        <button
+                          type="button"
+                          data-testid={`recipe-row-delete-${recipe.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteRecipeId((prev) =>
+                              prev === recipe.id ? null : recipe.id
+                            );
+                          }}
+                          title={`Eliminar ${recipe.name}`}
+                          aria-label={`Eliminar ${recipe.name}`}
+                          className={`rounded p-1.5 transition-colors ${
+                            isConfirmingRowDelete
+                              ? 'bg-red-100 text-red-700'
+                              : 'text-slate-400 hover:bg-red-50 hover:text-red-700'
+                          }`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
                       </div>
+                    </div>
 
-                      {/* Coste Primaria 1 */}
-                      <span className="text-right font-mono text-xs font-semibold tabular-nums text-emerald-900 whitespace-nowrap">
-                        {formatEuro(costs.primaria1)}
-                      </span>
-
-                      {/* Indicador sutil de apertura */}
-                      <ChevronRight
-                        className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-700 justify-self-end"
-                        aria-hidden="true"
-                      />
-                    </button>
+                    {isConfirmingRowDelete && (
+                      <div
+                        data-testid={`recipe-row-delete-confirm-${recipe.id}`}
+                        className="flex flex-wrap items-center justify-between gap-3 border-t border-red-200 bg-red-50/80 px-4 py-2.5 text-xs text-red-950"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertCircle
+                            className="mt-0.5 h-4 w-4 shrink-0 text-red-600"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isRowUsedInMenu
+                              ? `«${recipe.name}» está asignado en el menú. Si lo eliminas, esos huecos quedarán vacíos y se mostrará una alerta de plato pendiente.`
+                              : `¿Confirmas que deseas eliminar «${recipe.name}» del recetario?`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteRecipeId(null);
+                            }}
+                            className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`recipe-row-delete-confirm-yes-${recipe.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleConfirmDeleteRecipe(recipe);
+                            }}
+                            className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800"
+                          >
+                            Sí, eliminar
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -467,18 +550,26 @@ export function RecipesView({
         )}
       </div>
 
-      {/* Modal independiente de Ficha Técnica */}
+      {/* Modal independiente de Ficha Técnica (vista previa directa + selector de plantilla + Word/PDF + eliminar) */}
       {viewingRecipe && (
         <RecipeDetailModal
           recipe={viewingRecipe}
+          school={fallbackSchool}
           ingredientsMap={ingredientsMap}
+          defaultTemplateHtml={defaultTemplateHtml}
           isUsedInMenu={usedRecipeIds.has(viewingRecipe.id)}
-          hasChildModalOpen={Boolean(
-            editingRecipe || exportingRecipe || isTemplateConfigOpen
-          )}
+          hasChildModalOpen={Boolean(editingRecipe)}
           onEdit={(rec) => openEditModal(rec)}
-          onExport={(rec) => setExportingRecipe(rec)}
-          onDelete={(id) => onDeleteRecipe(id)}
+          onSaveTemplate={onSaveTechnicalSheetTemplate}
+          onDelete={(id) => {
+            const target = recipes.find((r) => r.id === id);
+            if (target) {
+              handleConfirmDeleteRecipe(target);
+            } else {
+              onDeleteRecipe(id);
+              setViewingRecipeId(null);
+            }
+          }}
           onClose={() => setViewingRecipeId(null)}
         />
       )}
@@ -874,37 +965,6 @@ export function RecipesView({
               `Se han guardado ${params.newRecipes.length} ficha${params.newRecipes.length === 1 ? '' : 's'} técnica${params.newRecipes.length === 1 ? '' : 's'}${extraIngText} en el recetario y registrado el cambio en el Audit Log.`
             );
           }}
-        />
-      )}
-
-      {/* Modal Configurador de Plantilla Oficial */}
-      {isTemplateConfigOpen && (
-        <TemplateConfiguratorModal
-          school={fallbackSchool}
-          recipes={recipes}
-          ingredients={ingredients}
-          defaultTemplateHtml={defaultTemplateHtml}
-          onSaveTemplate={(template) => {
-            onSaveTechnicalSheetTemplate(template);
-            setFeedbackBanner(
-              template
-                ? `Plantilla «${template.name}» guardada para ${fallbackSchool.name}. Ya puedes usarla en «Exportar con mi plantilla».`
-                : `Se ha restaurado la plantilla estándar de CEPlus para ${fallbackSchool.name}.`
-            );
-          }}
-          onClose={() => setIsTemplateConfigOpen(false)}
-        />
-      )}
-
-      {/* Modal Exportación de Ficha Técnica con Plantilla */}
-      {exportingRecipe && (
-        <RecipeTemplateExportModal
-          recipe={exportingRecipe}
-          school={fallbackSchool}
-          ingredientsMap={ingredientsMap}
-          defaultTemplateHtml={defaultTemplateHtml}
-          onOpenTemplateConfigurator={() => setIsTemplateConfigOpen(true)}
-          onClose={() => setExportingRecipe(null)}
         />
       )}
     </div>

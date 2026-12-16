@@ -10,6 +10,7 @@ import {
   analyzeNormativeDocument,
   analyzeTemplateDocument,
   extractDocxStructureTextFromBase64,
+  extractSchoolMenuFromDocument,
   generateRecipeSheet,
   generateSeasonalMenuIllustration,
   setGeminiServiceTestOverrides,
@@ -54,6 +55,28 @@ import {
 } from '../data/seedData';
 import { appendAuditLog, buildRecipeAuditPayload, createAuditEntry } from './audit';
 import {
+  buildArchivedDeliveryNote,
+  computeDeliveryNoteTotals,
+  filterDeliveryNotesBySchool,
+  loadDeliveryNotesArchive,
+  persistDeliveryNotesArchive,
+  sortDeliveryNotes,
+  syncDeliveryNoteItemsToIngredients,
+} from './deliveryNotesArchive';
+import {
+  buildSupplierOrderDocxBytes,
+  buildSupplierOrderDocxFilename,
+} from './supplierOrderDocx';
+import {
+  DISH_DATABASE_PACKS,
+  ECOCOMEDORES_LINKS,
+  OFFICIAL_NORMATIVE_LINKS,
+} from '../data/resourcesData';
+import {
+  getPackImportStatus,
+  importDishPackIntoCatalog,
+} from './recipePackImport';
+import {
   cleanBase64Payload,
   formatGeminiTechnicalError,
   parseGeminiJsonResponse,
@@ -79,6 +102,8 @@ import {
   calculateNetRealPrice,
   calculateProcurementExplosion,
   calculateRecipeCostByAge,
+  calculateUnifiedPortionGrams,
+  calculateUnifiedRecipeBreakdown,
   calculateWeekSourcingStats,
   getRecipeAllergens,
 } from './calculations';
@@ -98,6 +123,10 @@ import {
   matchGeneratedIngredient,
   parseDishNamesInput,
 } from './recipeImportUtils';
+import {
+  deleteRecipeFromAppState,
+  removeRecipeFromMenusByDate,
+} from './recipeDeletion';
 import { generateViableWeekMenu, validateWeekMenu } from './ruleEngine';
 import {
   createEmptyUserState,
@@ -109,10 +138,12 @@ import {
 } from './storage';
 import {
   LOCAL_SEED_ADMIN_EMAIL,
+  LOCAL_SEED_TINCER_EMAIL,
   SupabaseAuthLike,
   authService,
   formatUserAuditLabel,
   isUserAccountDeactivated,
+  resolveLoginIdentifierToEmail,
   resolveUserRole,
   setAdminEmailForTests,
   setLocalAuthStorageForTests,
@@ -143,6 +174,7 @@ import {
   loadGlobalConfig,
   loadTargetUserWorkspaceLocal,
   mergeStateWithStoredOwnerEmployees,
+  normalizeGlobalConfig,
   parseAndValidateGlobalConfigImport,
   sanitizeHexColor,
   saveGlobalConfig,
@@ -177,10 +209,32 @@ import {
   stripEmployeesFromPersistedAppState,
 } from './rgpdPrivacy';
 import {
+  DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML,
   buildWordDocumentHtml,
+  formatKitchenWeight,
+  getSchoolTotalDiners,
+  isLegacyStandardTechnicalSheetHtml,
   renderTechnicalSheetHtml,
+  resolveEffectiveTechnicalSheetHtml,
   sanitizeTemplateHtml,
 } from './technicalSheetTemplate';
+import {
+  buildTechnicalSheetDocxBytes,
+  rasterizeLogoToPngBytes,
+} from './technicalSheetDocx';
+import {
+  A4_PORTRAIT_MARGIN_MM,
+  A4_PORTRAIT_PRINT_HEIGHT_MM,
+  A4_PORTRAIT_PRINT_WIDTH_MM,
+  buildA4PortraitPdfFromImageData,
+  computeA4PortraitLayout,
+} from './technicalSheetPdf';
+import {
+  buildSchoolInitialMenuImportCommit,
+  collectUniqueDishesToGenerate,
+  getPreviousSchoolWeekDateKeys,
+  resolveExtractedMenuDayDates,
+} from './schoolInitialMenuImport';
 
 const FIXED_DATE = new Date(2026, 10, 25); // Miércoles 25 de noviembre de 2026
 const INITIAL_STATE = createInitialState(FIXED_DATE);
@@ -793,7 +847,9 @@ test('renderTechnicalSheetHtml interpolates all placeholders safely and buildWor
   assert.ok(rendered.includes(recipe.name));
   assert.ok(rendered.includes(DEFAULT_SCHOOL.name));
   assert.ok(rendered.includes('ceplus-ing-table'));
-  assert.ok(rendered.includes('ceplus-cost-table'));
+  // Los costes nunca se muestran en la ficha técnica de cocina (ni aunque la plantilla tenga {{coste_racion}})
+  assert.ok(!rendered.includes('ceplus-cost-table'));
+  assert.ok(!rendered.includes('{{coste_racion}}'));
   assert.ok(!rendered.includes('{{nombre_plato}}'));
   assert.ok(!rendered.includes('{{tabla_ingredientes}}'));
 
@@ -3435,6 +3491,1121 @@ test('recipeImportUtils infers & persists productType, computes unified mean+10%
   assert.equal(commit.newIngredients.length, 2);
   assert.equal(commit.newIngredients[0].productType, 'Carne');
   assert.equal(commit.newIngredients[1].productType, 'Especias');
+});
+
+test('calculateUnifiedRecipeBreakdown & default technical sheet unify grams (+10% silent), average cost, allergen wording, and centered header date', () => {
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const recipe = INITIAL_RECIPES.find((r) => r.id === 'rec-croquetas-merluza');
+  assert.ok(recipe, 'Seed recipe exists');
+
+  assert.equal(
+    calculateUnifiedPortionGrams({ infantil: 45, primaria1: 60, primaria2: 75 }),
+    66
+  );
+
+  const breakdown = calculateUnifiedRecipeBreakdown(
+    recipe,
+    ingMap,
+    DEFAULT_SCHOOL.diners
+  );
+  assert.equal(breakdown.lines.length, recipe.ingredients.length);
+  assert.ok(breakdown.totalDiners > 0);
+  assert.ok(breakdown.costPerServing > 0);
+  assert.ok(breakdown.totalNetGrams > 0);
+
+  // La suma de costes unificados por ingrediente coincide con coste total / comensales
+  const sumLinesCost = breakdown.lines.reduce((acc, l) => acc + l.costPerServing, 0);
+  assert.ok(Math.abs(sumLinesCost - breakdown.costPerServing) < 0.000001);
+  assert.ok(
+    Math.abs(
+      breakdown.totalCostForDiners / breakdown.totalDiners - breakdown.costPerServing
+    ) < 0.000001
+  );
+
+  // Cada línea usa el gramaje unificado silencioso (media * 1.10 redondeada)
+  breakdown.lines.forEach((line, index) => {
+    const rawLine = recipe.ingredients[index];
+    assert.equal(line.ingredientId, rawLine.ingredientId);
+    assert.equal(line.unifiedNetGrams, calculateUnifiedPortionGrams(rawLine.grams));
+  });
+
+  // Renderizado con la plantilla por defecto
+  const rendered = renderTechnicalSheetHtml({
+    templateHtml: DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML,
+    recipe,
+    ingredientsMap: ingMap,
+    school: DEFAULT_SCHOOL,
+    referenceDate: FIXED_DATE,
+  });
+
+  // Caja de fecha centrada horizontal y verticalmente
+  assert.ok(rendered.includes('align-items: center;'));
+  assert.ok(rendered.includes('justify-content: center;'));
+  assert.ok(rendered.includes('text-align: center;'));
+
+  // Doble gramaje (1 ración y total centro), cabecera con comensales y CERO costes en la ficha técnica de cocina
+  const totalDiners = getSchoolTotalDiners(DEFAULT_SCHOOL);
+  assert.ok(rendered.includes('<th class="num">Gramaje (1 ración)</th>'));
+  assert.ok(rendered.includes(`<th class="num">Total centro (${totalDiners} raciones)</th>`));
+  assert.ok(rendered.includes(`Comensales del centro: ${totalDiners} raciones`));
+  assert.ok(rendered.includes('Alérgenos presentes en el plato'));
+  assert.ok(!rendered.includes('Coste medio por plato'));
+  assert.ok(!rendered.includes('Coste por ración'));
+  assert.ok(!rendered.includes('€'));
+  assert.ok(!rendered.includes('Infantil (3–5'));
+  assert.ok(!rendered.includes('Primaria 1 (6–9'));
+  assert.ok(!rendered.includes('Primaria 2 (10–12'));
+  assert.ok(!rendered.includes('Inf. (g)'));
+  assert.ok(!rendered.includes('P1 (g)'));
+  assert.ok(!rendered.includes('P2 (g)'));
+  assert.ok(!rendered.includes('+10%'));
+  assert.ok(!rendered.includes('1.10'));
+});
+
+test('schoolInitialMenuImport places dated menus on exact dates, undated menus on previous week working days, and creates recipes + ingredients with productType', () => {
+  // 1. Menú CON fechas explícitas (pasadas y futuras + festivo)
+  const datedDoc = {
+    fileName: 'menu-otono.pdf',
+    summary: 'Menú escolar con fechas',
+    hasExplicitDates: true,
+    days: [
+      {
+        date: '2026-10-05',
+        dayOfWeek: 'lunes' as const,
+        primero: 'Lentejas estofadas con verduras', // Existe en INITIAL_RECIPES -> reutilizar
+        segundo: 'Albóndigas de pavo en salsa de almendras', // Nuevo plato
+        postre: 'Manzana Golden', // Existe en INITIAL_RECIPES o similar -> verificar
+      },
+      {
+        date: '2026-10-12',
+        dayOfWeek: 'lunes' as const,
+        isHoliday: true,
+        holidayReason: 'Fiesta Nacional',
+      },
+      {
+        date: '2027-01-12',
+        dayOfWeek: 'martes' as const,
+        primero: 'Crema de boniato y cúrcuma', // Nuevo plato
+        segundo: 'Albóndigas de pavo en salsa de almendras', // Repetido en el documento -> crear una sola vez
+        postre: 'Yogur natural',
+      },
+    ],
+  };
+
+  const { pending, reusedCount } = collectUniqueDishesToGenerate(
+    datedDoc.days,
+    INITIAL_RECIPES
+  );
+  assert.ok(reusedCount >= 1, 'Reuses existing seed recipe (Lentejas)');
+  assert.equal(
+    pending.filter((p) => p.dishName.includes('Albóndigas de pavo')).length,
+    1,
+    'Deduplicates repeated new dish across multiple days'
+  );
+
+  const generatedDrafts = [
+    {
+      tempId: 'd-alb',
+      sourceDishName: 'Albóndigas de pavo en salsa de almendras',
+      name: 'Albóndigas de pavo en salsa de almendras',
+      course: 'Segundo' as const,
+      mainGroup: 'Carne blanca' as const,
+      technique: 'Guiso' as const,
+      steps: '1. Formar albóndigas y hornear.\n2. Guisar con salsa suave de almendras.',
+      appccNotes: 'Centro >= 75 °C.',
+      selected: true,
+      ingredients: [
+        {
+          name: 'Carne picada de pavo',
+          grams: { infantil: 50, primaria1: 65, primaria2: 80 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 7.4,
+          wastePercent: 0,
+          nutritionalGroup: 'Carne blanca' as const,
+          productType: 'Carne' as const,
+          season: 'Todo el año' as const,
+          allergens: [],
+        },
+        {
+          name: 'Almendra molida natural',
+          grams: { infantil: 8, primaria1: 10, primaria2: 12 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 11.5,
+          wastePercent: 0,
+          nutritionalGroup: 'Grasa' as const,
+          season: 'Todo el año' as const,
+          allergens: ['frutos_cascara' as const],
+        },
+      ],
+    },
+    {
+      tempId: 'd-bon',
+      sourceDishName: 'Crema de boniato y cúrcuma',
+      name: 'Crema de boniato y cúrcuma',
+      course: 'Primero' as const,
+      mainGroup: 'Verdura' as const,
+      technique: 'Guiso' as const,
+      steps: '1. Cocer boniato y cebolla.\n2. Triturar con cúrcuma y AOVE.',
+      appccNotes: 'Mantenimiento >= 65 °C.',
+      selected: true,
+      ingredients: [
+        {
+          name: 'Boniato fresco',
+          grams: { infantil: 90, primaria1: 120, primaria2: 150 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 1.95,
+          wastePercent: 18,
+          nutritionalGroup: 'Verdura' as const,
+          season: 'Otoño/Invierno' as const,
+          allergens: [],
+        },
+        {
+          name: 'Cúrcuma molida',
+          grams: { infantil: 1, primaria1: 1, primaria2: 2 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 14.0,
+          wastePercent: 0,
+          nutritionalGroup: 'Verdura' as const,
+          season: 'Todo el año' as const,
+          allergens: [],
+        },
+      ],
+    },
+  ];
+
+  const datedCommit = buildSchoolInitialMenuImportCommit({
+    extractedDoc: datedDoc,
+    generatedDrafts,
+    existingRecipes: INITIAL_RECIPES,
+    existingIngredients: INITIAL_INGREDIENTS,
+    referenceDate: FIXED_DATE,
+    idTimestamp: 1700001000000,
+  });
+
+  assert.equal(datedCommit.usedPreviousWeekFallback, false);
+  assert.equal(datedCommit.plannedDaysCount, 2);
+  assert.equal(datedCommit.menusByDate['2026-10-05']?.primeroId, 'rec-lentejas');
+  assert.ok(datedCommit.menusByDate['2026-10-05']?.segundoId);
+  assert.equal(
+    datedCommit.menusByDate['2026-10-05']?.segundoId,
+    datedCommit.menusByDate['2027-01-12']?.segundoId
+  );
+  assert.equal(datedCommit.holidaysByDate['2026-10-12']?.reason, 'Fiesta Nacional');
+  assert.equal(datedCommit.newRecipes.length, 2);
+
+  // Verificar creación automática de ingredientes con Tipo de producto y precio estimado
+  const pavoIng = datedCommit.newIngredients.find((i) => i.name === 'Carne picada de pavo');
+  const curcumaIng = datedCommit.newIngredients.find((i) => i.name === 'Cúrcuma molida');
+  assert.equal(pavoIng?.productType, 'Carne');
+  assert.equal(pavoIng?.isEstimatedPrice, true);
+  assert.equal(curcumaIng?.productType, 'Especias');
+  assert.equal(curcumaIng?.isEstimatedPrice, true);
+
+  // 2. Menú SIN fechas -> días lectivos de la semana inmediatamente anterior
+  // FIXED_DATE es miércoles 25 nov 2026 -> semana anterior = 16 al 20 nov 2026
+  const prevWeekKeys = getPreviousSchoolWeekDateKeys(FIXED_DATE);
+  assert.deepEqual(prevWeekKeys, [
+    '2026-11-16',
+    '2026-11-17',
+    '2026-11-18',
+    '2026-11-19',
+    '2026-11-20',
+  ]);
+
+  const undatedDoc = {
+    fileName: 'menu-semanal-sin-fechas.pdf',
+    summary: 'Menú semanal estándar',
+    hasExplicitDates: false,
+    days: [
+      { dayOfWeek: 'lunes' as const, primero: 'Lentejas estofadas con verduras', segundo: 'Pollo asado', postre: 'Manzana' },
+      { dayOfWeek: 'martes' as const, primero: 'Crema de calabaza', segundo: 'Merluza al horno', postre: 'Pera' },
+      { dayOfWeek: 'miercoles' as const, primero: 'Arroz tres delicias', segundo: 'Tortilla francesa', postre: 'Plátano' },
+      { dayOfWeek: 'jueves' as const, primero: 'Macarrones boloñesa', segundo: 'Pavo a la plancha', postre: 'Mandarina' },
+      { dayOfWeek: 'viernes' as const, primero: 'Garbanzos con espinacas', segundo: 'Salmón al horno', postre: 'Yogur' },
+    ],
+  };
+
+  const resolvedUndated = resolveExtractedMenuDayDates(undatedDoc, FIXED_DATE);
+  assert.equal(resolvedUndated.usedPreviousWeekFallback, true);
+  assert.deepEqual(
+    resolvedUndated.placements.map((p) => p.dateKey),
+    ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20']
+  );
+
+  // 3. Menú sin fechas ni nombres de día cuando la semana anterior tiene festivo nacional (8 dic 2026)
+  // Referencia: martes 15 dic 2026 -> semana anterior: 7..11 dic (8 dic festivo -> lectivos: 7, 9, 10, 11)
+  const unlabeledUndated = {
+    fileName: 'menu-4-dias.txt',
+    summary: '4 días lectivos',
+    hasExplicitDates: false,
+    days: [
+      { primero: 'Día 1 P' },
+      { primero: 'Día 2 P' },
+      { primero: 'Día 3 P' },
+      { primero: 'Día 4 P' },
+    ],
+  };
+  const resolvedDec = resolveExtractedMenuDayDates(
+    unlabeledUndated,
+    new Date(2026, 11, 15)
+  );
+  assert.equal(resolvedDec.usedPreviousWeekFallback, true);
+  assert.deepEqual(
+    resolvedDec.placements.map((p) => p.dateKey),
+    ['2026-12-07', '2026-12-09', '2026-12-10', '2026-12-11']
+  );
+});
+
+test('extractSchoolMenuFromDocument routes via /api/gemini and normalizes dated and undated menu documents', async () => {
+  const calledUrls: string[] = [];
+  setGeminiServiceTestOverrides({
+    isPreview: false,
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      calledUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          text: JSON.stringify({
+            summary: 'Menú semanal de comedor escolar',
+            hasExplicitDates: false,
+            days: [
+              {
+                date: '',
+                dayOfWeek: 'Lunes',
+                primero: 'Lentejas estofadas con verduras',
+                segundo: 'Merluza al horno con ensalada',
+                postre: 'Manzana fresca',
+              },
+              {
+                date: '',
+                dayOfWeek: 'Martes',
+                primero: 'Macarrones con tomate casero',
+                segundo: 'Pechuga de pollo a la plancha',
+                postre: 'Yogur natural',
+              },
+            ],
+          }),
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  try {
+    const extracted = await extractSchoolMenuFromDocument({
+      fileName: 'menu-ejemplo.txt',
+      schoolName: 'CEIP Costa Sur',
+      mimeType: 'text/plain',
+      textContent: 'Lunes: Lentejas, Merluza, Manzana\nMartes: Macarrones, Pollo, Yogur',
+    });
+
+    assert.equal(calledUrls[0], GEMINI_PROXY_ENDPOINT);
+    assert.equal(extracted.hasExplicitDates, false);
+    assert.equal(extracted.days.length, 2);
+    assert.equal(extracted.days[0].dayOfWeek, 'lunes');
+    assert.equal(extracted.days[0].primero, 'Lentejas estofadas con verduras');
+    assert.equal(extracted.days[1].dayOfWeek, 'martes');
+    assert.equal(extracted.days[1].postre, 'Yogur natural');
+  } finally {
+    setGeminiServiceTestOverrides(null);
+  }
+});
+
+test('standardized technical sheet pins school logo top-left, resolves 2-option selector cleanly, and upgrades legacy defaults', () => {
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const sampleRecipe = INITIAL_RECIPES[0];
+
+  // 1. La plantilla estándar incluye recuadro fijo de logotipo arriba a la izquierda, fecha centrada y bloque unificado
+  const schoolWithLogo = {
+    ...DEFAULT_SCHOOL,
+    name: 'CEIP Nueva Esperanza',
+    logoDataUrl:
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  };
+  const renderedWithLogo = renderTechnicalSheetHtml({
+    templateHtml: DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML,
+    recipe: sampleRecipe,
+    ingredientsMap: ingMap,
+    school: schoolWithLogo,
+    referenceDate: FIXED_DATE,
+  });
+
+  assert.ok(renderedWithLogo.includes('.header-logo {'));
+  assert.ok(renderedWithLogo.includes('width: 64px;'));
+  assert.ok(renderedWithLogo.includes('height: 64px;'));
+  assert.ok(renderedWithLogo.includes('flex-shrink: 0;'));
+  assert.ok(renderedWithLogo.includes('class="ceplus-logo-frame"'));
+  assert.ok(renderedWithLogo.includes('width="54" height="54"'));
+  assert.ok(renderedWithLogo.includes('data:image/png;base64,'));
+  assert.ok(renderedWithLogo.includes('Gramaje (1 ración)'));
+  assert.ok(renderedWithLogo.includes(`Total centro (${getSchoolTotalDiners(schoolWithLogo)} raciones)`));
+  assert.ok(!renderedWithLogo.includes('Coste medio por plato'));
+  assert.ok(!renderedWithLogo.includes('€'));
+  assert.ok(renderedWithLogo.includes('Alérgenos presentes en el plato'));
+  assert.ok(renderedWithLogo.includes('25/11/2026'));
+
+  // 2. Sin logotipo personalizado, el emblema CEPlus queda igualmente encuadrado en el marco fijo
+  const renderedFallback = renderTechnicalSheetHtml({
+    templateHtml: DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML,
+    recipe: sampleRecipe,
+    ingredientsMap: ingMap,
+    school: { ...DEFAULT_SCHOOL, logoDataUrl: undefined },
+    referenceDate: FIXED_DATE,
+  });
+  assert.ok(renderedFallback.includes('class="ceplus-logo-frame"'));
+  assert.ok(renderedFallback.includes('aria-label="CEPlus"'));
+
+  // 3. Selector de 2 opciones: permite alternar entre ficha técnica importada y ficha técnica de CEPlus sin perder el modelo
+  const importedModelHtml =
+    '<!DOCTYPE html><html><body><header>{{logo_colegio}}<h1>MODELO OFICIAL JUNTA — {{nombre_plato}}</h1></header>{{tabla_ingredientes}}</body></html>';
+  const importedActive = resolveEffectiveTechnicalSheetHtml({
+    name: 'Modelo Oficial Junta',
+    sourceFileName: 'ficha-oficial.pdf',
+    updatedAt: '2026-12-15T10:00:00Z',
+    html: importedModelHtml,
+    isCustom: true,
+    useStandard: false,
+  });
+  assert.equal(importedActive.isUsingImportedModel, true);
+  assert.equal(importedActive.activeTemplateName, 'Modelo Oficial Junta');
+  assert.equal(importedActive.html, importedModelHtml);
+
+  const switchedToStandard = resolveEffectiveTechnicalSheetHtml({
+    name: 'Modelo Oficial Junta',
+    sourceFileName: 'ficha-oficial.pdf',
+    updatedAt: '2026-12-15T10:00:00Z',
+    html: importedModelHtml,
+    isCustom: true,
+    useStandard: true,
+  });
+  assert.equal(switchedToStandard.isUsingImportedModel, false);
+  assert.equal(switchedToStandard.activeTemplateName, 'Ficha técnica de CEPlus');
+  assert.equal(switchedToStandard.html, DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML);
+
+  // 4. Plantilla estándar heredada (con costes o sin doble gramaje) se actualiza automáticamente al estándar global
+  const legacyDefault =
+    '<!DOCTYPE html><html><body><div>Ficha Técnica de Plato y Escandallo</div><div>Coste medio por plato / ración</div><div>CEPlus — Comedores Escolares Plus</div></body></html>';
+  assert.equal(isLegacyStandardTechnicalSheetHtml(legacyDefault), true);
+  assert.equal(
+    isLegacyStandardTechnicalSheetHtml(DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML),
+    false
+  );
+  const upgraded = resolveEffectiveTechnicalSheetHtml(undefined, legacyDefault);
+  assert.equal(upgraded.html, DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML);
+
+  const normalizedCfg = normalizeGlobalConfig({
+    masterCatalog: {
+      defaultTechnicalSheetHtml: legacyDefault,
+    },
+  });
+  assert.equal(
+    normalizedCfg.masterCatalog.defaultTechnicalSheetHtml,
+    DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML
+  );
+});
+
+test('formatKitchenWeight and native Word .docx export embed PNG logo binary, show double gramaje, and omit all costs', async () => {
+  // 1. Formateo de pesos de cocina (<1000 g en gramos, >=1000 g en kg con 2 decimales)
+  assert.equal(formatKitchenWeight(85), '85 g');
+  assert.equal(formatKitchenWeight(999), '999 g');
+  assert.equal(formatKitchenWeight(1000), '1,00 kg');
+  assert.equal(formatKitchenWeight(12750), '12,75 kg');
+
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const sampleRecipe = INITIAL_RECIPES[0];
+  const pngLogoDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const school = {
+    ...DEFAULT_SCHOOL,
+    name: 'CEIP Cocina Real',
+    diners: { infantil: 50, primaria1: 50, primaria2: 50 }, // 150 raciones
+    logoDataUrl: pngLogoDataUrl,
+  };
+
+  const logoRaster = await rasterizeLogoToPngBytes(school.logoDataUrl);
+  // Firma mágica PNG (\x89PNG\r\n\x1a\n)
+  assert.equal(logoRaster.bytes[0], 0x89);
+  assert.equal(logoRaster.bytes[1], 0x50);
+  assert.equal(logoRaster.bytes[2], 0x4e);
+  assert.equal(logoRaster.bytes[3], 0x47);
+
+  const docxBytes = await buildTechnicalSheetDocxBytes({
+    recipe: sampleRecipe,
+    school,
+    ingredientsMap: ingMap,
+    logoPngBytes: logoRaster.bytes,
+    referenceDate: FIXED_DATE,
+  });
+
+  // Archivo .docx válido es un archivo ZIP (firma PK\x03\x04) con contenido binario sustancial
+  assert.equal(docxBytes[0], 0x50);
+  assert.equal(docxBytes[1], 0x4b);
+  assert.equal(docxBytes[2], 0x03);
+  assert.equal(docxBytes[3], 0x04);
+  assert.ok(docxBytes.byteLength > 2000);
+
+  // Comprobar que el ZIP contiene la imagen incrustada en word/media/*.png y el documento XML
+  const rawBinaryStr = Buffer.from(docxBytes).toString('latin1');
+  assert.ok(rawBinaryStr.includes('word/document.xml'));
+  assert.ok(rawBinaryStr.includes('word/media/'));
+  assert.ok(rawBinaryStr.includes('.png'));
+
+  // Descomprimir word/document.xml desde el ZIP para verificar doble gramaje, comensales y ausencia de costes
+  const docEntryMarker = Buffer.from('word/document.xml', 'utf8');
+  const buf = Buffer.from(docxBytes);
+  const idx = buf.indexOf(docEntryMarker);
+  assert.ok(idx > 0, 'Debe localizar word/document.xml en el archivo .docx');
+  // Leer cabecera local ZIP (30 bytes antes del nombre de archivo)
+  const localHeaderStart = idx - 30;
+  const compressionMethod = buf.readUInt16LE(localHeaderStart + 8);
+  const compressedSize = buf.readUInt32LE(localHeaderStart + 18);
+  const fileNameLen = buf.readUInt16LE(localHeaderStart + 26);
+  const extraLen = buf.readUInt16LE(localHeaderStart + 28);
+  const dataStart = localHeaderStart + 30 + fileNameLen + extraLen;
+  const compressedPayload = buf.subarray(dataStart, dataStart + compressedSize);
+  const docXml =
+    compressionMethod === 8
+      ? zlib.inflateRawSync(compressedPayload).toString('utf8')
+      : compressedPayload.toString('utf8');
+
+  assert.ok(docXml.includes('CEIP Cocina Real'));
+  assert.ok(docXml.includes('Comensales del centro: 150 raciones'));
+  assert.ok(docXml.includes('Gramaje (1 ración)'));
+  assert.ok(docXml.includes('Total centro (150 raciones)'));
+  assert.ok(docXml.includes('kg'));
+  assert.ok(!docXml.includes('Coste por ración'));
+  assert.ok(!docXml.includes('Coste medio'));
+  assert.ok(!docXml.includes('€'));
+  // Confirmar referencia embebida (a:blip r:embed) y ningún enlace externo roto
+  assert.ok(docXml.includes('r:embed='));
+  assert.ok(!docXml.includes('blob:'));
+  assert.ok(!docXml.includes('data:image/'));
+});
+
+test('deleteRecipeFromAppState removes dishes assigned in menus, clears slots to null, and triggers incompleteDays alerts in validateWeekMenu', () => {
+  const initialState = createInitialState();
+  const activeSchool = initialState.schools[0];
+  assert.ok(activeSchool, 'Debe existir un colegio inicial');
+
+  // Localizar un primer plato realmente asignado en menusByDate del colegio inicial
+  const assignedEntry = Object.entries(activeSchool.menusByDate).find(
+    ([, dayMenu]) => Boolean(dayMenu.primeroId && dayMenu.segundoId && dayMenu.postreId)
+  );
+  assert.ok(assignedEntry, 'Debe existir al menos un día completo en menusByDate');
+  const [sampleDateKey, sampleDayMenu] = assignedEntry;
+  const targetRecipeId = sampleDayMenu.primeroId!;
+  const originalSegundoId = sampleDayMenu.segundoId;
+  const originalPostreId = sampleDayMenu.postreId;
+
+  // 1. Verificar helper directo removeRecipeFromMenusByDate
+  const directClean = removeRecipeFromMenusByDate(
+    activeSchool.menusByDate,
+    targetRecipeId
+  );
+  assert.ok(directClean.clearedSlotsCount >= 1);
+  assert.ok(directClean.affectedDateKeys.includes(sampleDateKey));
+  assert.equal(directClean.nextMenusByDate[sampleDateKey].primeroId, null);
+  assert.equal(directClean.nextMenusByDate[sampleDateKey].segundoId, originalSegundoId);
+  assert.equal(directClean.nextMenusByDate[sampleDateKey].postreId, originalPostreId);
+
+  // 2. Verificar deleteRecipeFromAppState completo (borra receta, limpia menús y registra auditoría)
+  const { nextState, deletedRecipe, clearedSlotsCount } = deleteRecipeFromAppState(
+    initialState,
+    targetRecipeId
+  );
+  assert.ok(deletedRecipe);
+  assert.equal(deletedRecipe.id, targetRecipeId);
+  assert.ok(clearedSlotsCount >= 1);
+  assert.equal(
+    nextState.sharedRecipes.some((r) => r.id === targetRecipeId),
+    false,
+    'El plato eliminado no debe permanecer en sharedRecipes'
+  );
+
+  const updatedSchool = nextState.schools[0];
+  assert.equal(updatedSchool.menusByDate[sampleDateKey].primeroId, null);
+  assert.equal(updatedSchool.menusByDate[sampleDateKey].segundoId, originalSegundoId);
+  assert.equal(updatedSchool.menusByDate[sampleDateKey].postreId, originalPostreId);
+  assert.ok(
+    updatedSchool.auditLogs[0]?.summary.includes('planificador'),
+    'El Audit Log debe dejar constancia de los huecos vaciados en el planificador'
+  );
+
+  // 3. Verificar que el validador detecta inmediatamente el día incompleto y marca isFullyCompliant = false
+  const [yearStr, monthStr] = sampleDateKey.split('-');
+  const monthWeeks = getMonthSchoolWeeks(Number(yearStr), Number(monthStr) - 1);
+  const matchingWeek = monthWeeks.find((w) =>
+    w.days.some((d) => d.dateKey === sampleDateKey)
+  );
+  assert.ok(matchingWeek, 'Debe existir la semana del calendario que contiene sampleDateKey');
+  const weekMenu = buildWeekMenuFromDateMap(
+    matchingWeek,
+    updatedSchool.menusByDate,
+    0,
+    updatedSchool.holidaysByDate
+  );
+
+  const validation = validateWeekMenu(
+    weekMenu,
+    nextState.sharedRecipes,
+    nextState.sharedIngredients,
+    updatedSchool.rules,
+    updatedSchool.diners
+  );
+
+  assert.equal(validation.isFullyCompliant, false);
+  assert.ok(
+    validation.incompleteDays.length >= 1,
+    'Debe reportar al menos un día incompleto tras eliminar el plato asignado'
+  );
+  const affectedDayOfWeek = matchingWeek.days.find(
+    (d) => d.dateKey === sampleDateKey
+  )?.dayOfWeek;
+  const dayAlert = validation.incompleteDays.find((d) => d.day === affectedDayOfWeek);
+  assert.ok(dayAlert, 'Debe identificar el día exacto que quedó incompleto');
+  assert.ok(
+    dayAlert.missingCourses.includes('Primero'),
+    'Debe indicar que falta el Primero en el día afectado'
+  );
+});
+
+test('computeA4PortraitLayout and buildA4PortraitPdfFromImageData fit single-page sheets, paginate tall sheets cleanly, and output valid A4 portrait PDF', () => {
+  // 1. Ficha estándar que cabe en 1 página A4 vertical (ej. 1588×1800 px a escala 2x)
+  const singleFit = computeA4PortraitLayout(1588, 1800);
+  assert.equal(singleFit.pageCount, 1);
+  assert.equal(singleFit.slices[0].destXMm, A4_PORTRAIT_MARGIN_MM);
+  assert.equal(singleFit.slices[0].destYMm, A4_PORTRAIT_MARGIN_MM);
+  assert.equal(singleFit.slices[0].destWidthMm, A4_PORTRAIT_PRINT_WIDTH_MM);
+  assert.ok(singleFit.slices[0].destHeightMm <= A4_PORTRAIT_PRINT_HEIGHT_MM);
+
+  // 2. Desbordamiento leve (<= 18%): se ajusta limpiamente en 1 sola hoja A4 centrada sin cortes
+  const slightOverflow = computeA4PortraitLayout(1588, 2500);
+  assert.equal(slightOverflow.pageCount, 1);
+  assert.equal(slightOverflow.slices[0].destHeightMm, A4_PORTRAIT_PRINT_HEIGHT_MM);
+  assert.ok(slightOverflow.slices[0].destWidthMm < A4_PORTRAIT_PRINT_WIDTH_MM);
+  assert.ok(slightOverflow.slices[0].destXMm > A4_PORTRAIT_MARGIN_MM);
+
+  // 3. Ficha muy larga (> 118% de una hoja): pagina limpiamente en 2+ hojas A4 verticales
+  const multiPage = computeA4PortraitLayout(1588, 3600);
+  assert.equal(multiPage.pageCount, 2);
+  assert.equal(multiPage.slices[0].sourceY, 0);
+  assert.equal(
+    multiPage.slices[0].sourceHeight + multiPage.slices[1].sourceHeight,
+    3600
+  );
+
+  // 4. Generación real de archivo binario PDF A4 vertical (%PDF-)
+  const tinyPngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const generated = buildA4PortraitPdfFromImageData({
+    imageDataUrl: tinyPngDataUrl,
+    imageFormat: 'PNG',
+    widthPx: 1588,
+    heightPx: 1800,
+  });
+  assert.equal(generated.pageCount, 1);
+  assert.ok(generated.bytes.byteLength > 500);
+  const header = Buffer.from(generated.bytes.subarray(0, 5)).toString('ascii');
+  assert.equal(header, '%PDF-');
+});
+
+test('deliveryNotesArchive persists independently per school, sorts by date/amount, computes IVA totals, and auto-syncs new & existing ingredients', () => {
+  const totals = computeDeliveryNoteTotals([
+    {
+      id: 'i1',
+      productName: 'Patata agria lavada',
+      quantity: 20,
+      unit: 'kg',
+      unitPrice: 1.5,
+      vatPercent: 4,
+      totalAmount: 30,
+    },
+    {
+      id: 'i2',
+      productName: 'Salmón fresco entero',
+      quantity: 5,
+      unit: 'kg',
+      unitPrice: 12.8,
+      vatPercent: 10,
+      totalAmount: 64,
+    },
+  ]);
+  assert.equal(totals.subtotalAmount, 94);
+  assert.equal(totals.vatAmount, 7.6);
+  assert.equal(totals.totalAmount, 101.6);
+
+  const syncRes = syncDeliveryNoteItemsToIngredients({
+    supplierName: 'Lonja y Huerta Norte SL',
+    existingIngredients: INITIAL_INGREDIENTS,
+    items: [
+      {
+        id: 'l1',
+        productName: 'Patata agria lavada',
+        quantity: 20,
+        unit: 'kg',
+        unitPrice: 1.55,
+        vatPercent: 4,
+        totalAmount: 31,
+      },
+      {
+        id: 'l2',
+        productName: 'Salmón fresco entero',
+        quantity: 5,
+        unit: 'kg',
+        unitPrice: 12.8,
+        vatPercent: 10,
+        totalAmount: 64,
+      },
+      {
+        id: 'l3',
+        productName: 'Salmón fresco entero',
+        quantity: 2,
+        unit: 'kg',
+        unitPrice: 13.1,
+        vatPercent: 10,
+        totalAmount: 26.2,
+      },
+    ],
+  });
+
+  assert.equal(syncRes.updatedIngredients.length, 1);
+  assert.equal(syncRes.createdIngredients.length, 1);
+
+  const updatedPotato = syncRes.nextIngredients.find((i) =>
+    i.name.toLowerCase().includes('patata')
+  );
+  assert.ok(updatedPotato);
+  assert.equal(updatedPotato.pricePerUnit, 1.55);
+  assert.equal(updatedPotato.supplier, 'Lonja y Huerta Norte SL');
+
+  const createdSalmon = syncRes.nextIngredients.find(
+    (i) => i.name === 'Salmón fresco entero'
+  );
+  assert.ok(createdSalmon);
+  assert.equal(createdSalmon.supplier, 'Lonja y Huerta Norte SL');
+  assert.equal(createdSalmon.pricePerUnit, 13.1);
+  assert.equal(createdSalmon.productType, 'Pescado');
+  assert.equal(createdSalmon.nutritionalGroup, 'Pescado azul');
+
+  const noteOldHigh = buildArchivedDeliveryNote({
+    schoolId: 'school-1',
+    schoolName: 'CEIP Ejemplo',
+    note: {
+      supplierName: 'Proveedor A',
+      documentDate: '2026-03-10',
+      documentNumber: 'ALB-001',
+      items: [
+        {
+          id: 'a1',
+          productName: 'Salmón fresco entero',
+          quantity: 10,
+          unit: 'kg',
+          unitPrice: 20,
+          vatPercent: 10,
+          totalAmount: 200,
+        },
+      ],
+    },
+    imageDataUrl: 'data:image/png;base64,AAA',
+    createdIngredientsCount: 1,
+    updatedIngredientsCount: 0,
+  });
+
+  const noteRecentLow = buildArchivedDeliveryNote({
+    schoolId: 'school-1',
+    schoolName: 'CEIP Ejemplo',
+    note: {
+      supplierName: 'Proveedor B',
+      documentDate: '2026-04-02',
+      documentNumber: 'ALB-002',
+      items: [
+        {
+          id: 'b1',
+          productName: 'Patata agria lavada',
+          quantity: 10,
+          unit: 'kg',
+          unitPrice: 1.5,
+          vatPercent: 0,
+          totalAmount: 15,
+        },
+      ],
+    },
+    createdIngredientsCount: 0,
+    updatedIngredientsCount: 1,
+  });
+
+  const noteOtherSchool = buildArchivedDeliveryNote({
+    schoolId: 'school-2',
+    schoolName: 'CEIP Otro',
+    note: {
+      supplierName: 'Proveedor C',
+      documentDate: '2026-04-05',
+      documentNumber: 'ALB-003',
+      items: [
+        {
+          id: 'c1',
+          productName: 'Manzana',
+          quantity: 5,
+          unit: 'kg',
+          unitPrice: 2,
+          totalAmount: 10,
+        },
+      ],
+    },
+    createdIngredientsCount: 0,
+    updatedIngredientsCount: 0,
+  });
+
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  persistDeliveryNotesArchive(
+    [noteOldHigh, noteRecentLow, noteOtherSchool],
+    'admin@ceplus.es',
+    mockStorage
+  );
+
+  const hydrated = loadDeliveryNotesArchive('admin@ceplus.es', mockStorage);
+  assert.equal(hydrated.length, 3);
+
+  const school1Notes = filterDeliveryNotesBySchool(hydrated, 'school-1');
+  assert.equal(school1Notes.length, 2);
+
+  assert.equal(sortDeliveryNotes(school1Notes)[0].documentNumber, 'ALB-002');
+  assert.equal(sortDeliveryNotes(school1Notes, 'date_asc')[0].documentNumber, 'ALB-001');
+  assert.equal(sortDeliveryNotes(school1Notes, 'amount_desc')[0].documentNumber, 'ALB-001');
+  assert.equal(sortDeliveryNotes(school1Notes, 'amount_asc')[0].documentNumber, 'ALB-002');
+});
+
+test('supplierOrderDocx generates valid native Word .docx with embedded school logo, supplier details, Peso necesario, and subtotal', async () => {
+  const filename = buildSupplierOrderDocxFilename(
+    'Huerta Mayorista del Sur S.L.',
+    '2026-12-14'
+  );
+  assert.equal(filename, 'pedido-huerta-mayorista-del-sur-s-l-2026-12-14.docx');
+
+  const tinyPngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const school = {
+    ...createInitialState().schools[0],
+    name: 'CEIP Ejemplo 1',
+    logoDataUrl: tinyPngDataUrl,
+  };
+
+  const sampleIng = INITIAL_INGREDIENTS[0];
+  const docxBytes = await buildSupplierOrderDocxBytes({
+    school,
+    weekRangeLabel: 'Del 14 al 18 de diciembre',
+    monthTitle: 'Diciembre 2026',
+    mondayKey: '2026-12-14',
+    schoolDaysCount: 5,
+    totalDiners: 200,
+    group: {
+      supplier: 'Huerta Mayorista del Sur',
+      subtotalCost: 142.5,
+      items: [
+        {
+          ingredient: sampleIng,
+          totalNetGrams: 18500,
+          totalGrossGrams: 22560,
+          totalGrossUnits: 22.56,
+          estimatedCost: 142.5,
+        },
+      ],
+    },
+  });
+
+  // Cabecera ZIP válida de archivo .docx (PK\x03\x04)
+  assert.equal(docxBytes[0], 0x50);
+  assert.equal(docxBytes[1], 0x4b);
+  assert.equal(docxBytes[2], 0x03);
+  assert.equal(docxBytes[3], 0x04);
+  assert.ok(docxBytes.byteLength > 2000);
+
+  // Verificar incrustación de imagen PNG en word/media/ y texto esperado en word/document.xml
+  const buf = Buffer.from(docxBytes);
+  const latin1 = buf.toString('latin1');
+  assert.ok(latin1.includes('word/media/'), 'Debe incrustar el logotipo PNG en word/media/');
+  assert.ok(latin1.includes('word/document.xml'));
+
+  // Descomprimir entrada word/document.xml del ZIP
+  const docName = Buffer.from('word/document.xml', 'utf8');
+  const localHeaderSig = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+  let offset = 0;
+  let documentXml = '';
+  while (offset < buf.length - 30) {
+    const pos = buf.indexOf(localHeaderSig, offset);
+    if (pos === -1) break;
+    const compMethod = buf.readUInt16LE(pos + 8);
+    const compSize = buf.readUInt32LE(pos + 18);
+    const nameLen = buf.readUInt16LE(pos + 26);
+    const extraLen = buf.readUInt16LE(pos + 28);
+    const entryName = buf.subarray(pos + 30, pos + 30 + nameLen);
+    const dataStart = pos + 30 + nameLen + extraLen;
+    if (entryName.equals(docName)) {
+      const slice = buf.subarray(dataStart, dataStart + compSize);
+      documentXml =
+        compMethod === 8
+          ? zlib.inflateRawSync(slice).toString('utf8')
+          : slice.toString('utf8');
+      break;
+    }
+    offset = pos + 4;
+  }
+
+  assert.ok(documentXml.includes('CEIP Ejemplo 1'));
+  assert.ok(documentXml.includes('Huerta Mayorista del Sur'));
+  assert.ok(documentXml.includes('Peso necesario'));
+  assert.ok(documentXml.includes('Del 14 al 18 de diciembre'));
+  assert.ok(documentXml.includes(sampleIng.name));
+  assert.ok(documentXml.includes('142,50'));
+});
+
+test('resourcesData and recipePackImport provide valid official links and 1-click deduplicated dish/ingredient import with productType', () => {
+  assert.ok(OFFICIAL_NORMATIVE_LINKS.length >= 4);
+  assert.ok(ECOCOMEDORES_LINKS.length >= 3);
+  assert.ok(DISH_DATABASE_PACKS.length >= 5);
+
+  for (const link of [...OFFICIAL_NORMATIVE_LINKS, ...ECOCOMEDORES_LINKS]) {
+    assert.ok(link.url.startsWith('https://'), `Enlace oficial inválido: ${link.url}`);
+    assert.ok(link.title.trim().length > 4);
+    assert.ok(!/\bIA\b|Gemini/i.test(link.title + ' ' + link.description));
+  }
+
+  const ecoPack = DISH_DATABASE_PACKS.find((p) => p.id === 'pack-ecocomedores');
+  assert.ok(ecoPack, 'Debe existir el pack de Ecocomedores');
+
+  const statusBefore = getPackImportStatus(ecoPack, INITIAL_RECIPES);
+  assert.equal(statusBefore.totalDishes, ecoPack.dishes.length);
+  assert.equal(statusBefore.pendingCount, ecoPack.dishes.length);
+
+  // Primera importación en 1 clic
+  const firstImport = importDishPackIntoCatalog({
+    pack: ecoPack,
+    existingRecipes: INITIAL_RECIPES,
+    existingIngredients: INITIAL_INGREDIENTS,
+  });
+
+  assert.equal(firstImport.addedRecipes.length, ecoPack.dishes.length);
+  assert.equal(firstImport.skippedRecipeNames.length, 0);
+  assert.ok(firstImport.createdIngredients.length > 0);
+
+  // Todos los ingredientes nuevos deben incluir Tipo de producto asignado
+  for (const createdIng of firstImport.createdIngredients) {
+    assert.ok(
+      createdIng.productType && createdIng.productType.length > 0,
+      `Falta productType en ${createdIng.name}`
+    );
+  }
+
+  // Verificar que los platos importados generan escandallo unificado (media +10%) y coste medio válido
+  const ingMap = new Map(firstImport.nextIngredients.map((i) => [i.id, i]));
+  for (const rec of firstImport.addedRecipes) {
+    assert.ok(rec.steps.trim().length > 10);
+    assert.ok(rec.appccNotes.trim().length > 10);
+    const breakdown = calculateUnifiedRecipeBreakdown(rec, ingMap, {
+      infantil: 60,
+      primaria1: 70,
+      primaria2: 70,
+    });
+    assert.ok(breakdown.totalNetGrams > 0);
+    assert.ok(breakdown.costPerServing > 0);
+  }
+
+  // Segunda importación del mismo pack -> 0 duplicados
+  const secondImport = importDishPackIntoCatalog({
+    pack: ecoPack,
+    existingRecipes: firstImport.nextRecipes,
+    existingIngredients: firstImport.nextIngredients,
+  });
+
+  assert.equal(secondImport.addedRecipes.length, 0);
+  assert.equal(secondImport.skippedRecipeNames.length, ecoPack.dishes.length);
+  assert.equal(secondImport.nextRecipes.length, firstImport.nextRecipes.length);
+  assert.equal(
+    getPackImportStatus(ecoPack, firstImport.nextRecipes).pendingCount,
+    0
+  );
+});
+
+test('flexible username/email login normalizes usernames to @ceplus.app for Supabase and supports CEIP Tincer local fallback', async () => {
+  // 1. Normalización pura de identificador (usuario vs email)
+  assert.equal(
+    resolveLoginIdentifierToEmail('CEIPTincer'),
+    'ceiptincer@ceplus.app'
+  );
+  assert.equal(
+    resolveLoginIdentifierToEmail('  CEIP Tincer  '),
+    'ceiptincer@ceplus.app'
+  );
+  assert.equal(
+    resolveLoginIdentifierToEmail('usuario@centro.es'),
+    'usuario@centro.es'
+  );
+  assert.equal(
+    resolveLoginIdentifierToEmail('  Director@Centro.ES '),
+    'director@centro.es'
+  );
+  assert.equal(resolveLoginIdentifierToEmail('   '), '');
+
+  // 2. Delegación a Supabase Auth (signInWithPassword) transformando usuario sin @ a @ceplus.app
+  const signInCalls: Array<{ email: string; password: string }> = [];
+  const mockSupabaseAuth: SupabaseAuthLike = {
+    async getSession() {
+      return { data: { session: null }, error: null };
+    },
+    onAuthStateChange() {
+      return { data: { subscription: { unsubscribe: () => {} } } };
+    },
+    async signUp() {
+      return { data: { user: null, session: null }, error: null };
+    },
+    async verifyOtp() {
+      return { data: { user: null, session: null }, error: null };
+    },
+    async resend() {
+      return { error: null };
+    },
+    async signInWithPassword(creds) {
+      signInCalls.push(creds);
+      if (
+        creds.email === LOCAL_SEED_TINCER_EMAIL &&
+        creds.password === 'Tincer922618006'
+      ) {
+        return {
+          data: {
+            user: {
+              id: 'sb-tincer-uuid',
+              email: creds.email,
+              created_at: new Date().toISOString(),
+              email_confirmed_at: new Date().toISOString(),
+              user_metadata: {
+                full_name: 'CEIP Tincer',
+                initial_school_name: 'CEIP Tincer',
+                role: 'user',
+              },
+              app_metadata: {},
+            } as unknown as import('@supabase/supabase-js').User,
+            session: null,
+          },
+          error: null,
+        };
+      }
+      if (creds.email === 'directo@colegio.es' && creds.password === 'Clave1234!') {
+        return {
+          data: {
+            user: {
+              id: 'sb-direct-uuid',
+              email: creds.email,
+              created_at: new Date().toISOString(),
+              email_confirmed_at: new Date().toISOString(),
+              user_metadata: { full_name: 'Directo' },
+              app_metadata: {},
+            } as unknown as import('@supabase/supabase-js').User,
+            session: null,
+          },
+          error: null,
+        };
+      }
+      return {
+        data: { user: null, session: null },
+        error: { message: 'Invalid login credentials' },
+      };
+    },
+    async resetPasswordForEmail() {
+      return { error: null };
+    },
+    async updateUser() {
+      return { data: { user: null }, error: null };
+    },
+    async signOut() {
+      return { error: null };
+    },
+  };
+
+  setSupabaseAuthClientForTests(mockSupabaseAuth);
+  try {
+    const sbUsernameRes = await authService.login({
+      email: 'CEIPTincer',
+      password: 'Tincer922618006',
+    });
+    assert.equal(sbUsernameRes.ok, true);
+    assert.equal(signInCalls[0]?.email, 'ceiptincer@ceplus.app');
+
+    const sbEmailRes = await authService.login({
+      email: 'directo@colegio.es',
+      password: 'Clave1234!',
+    });
+    assert.equal(sbEmailRes.ok, true);
+    assert.equal(signInCalls[1]?.email, 'directo@colegio.es');
+  } finally {
+    setSupabaseAuthClientForTests(null);
+  }
+
+  // 3. Respaldo en modo local sin conexión a Supabase: acceso directo CEIPTincer / Tincer922618006
+  const mem = createMemoryStorage();
+  setSupabaseAuthClientForTests(null);
+  setSupabaseDbClientForTests(null);
+  setLocalAuthStorageForTests(mem);
+
+  try {
+    // Caso insensible a mayúsculas/minúsculas sin @
+    const localOk = await authService.login({
+      email: 'ceipTINCER',
+      password: 'Tincer922618006',
+    });
+    assert.equal(localOk.ok, true);
+    if (localOk.ok && localOk.user) {
+      assert.equal(localOk.user.email, 'ceiptincer@ceplus.app');
+      assert.equal(localOk.user.fullName, 'CEIP Tincer');
+      assert.equal(localOk.user.role, 'user');
+      assert.equal(localOk.user.initialSchoolName, 'CEIP Tincer');
+
+      // Inicialización limpia del centro sin datos de demostración de otros centros
+      const loaded = await loadCloudUserAppState(localOk.user, mem);
+      assert.equal(loaded.state.schools.length, 1);
+      assert.equal(loaded.state.schools[0].name, 'CEIP Tincer');
+      assert.equal(loaded.state.sharedRecipes.length, 0);
+      assert.equal(loaded.state.sharedIngredients.length, 0);
+    }
+
+    // Contraseña incorrecta debe rechazarse
+    const localBad = await authService.login({
+      email: 'CEIPTincer',
+      password: 'clave-incorrecta',
+    });
+    assert.equal(localBad.ok, false);
+
+    // Si un administrador desactiva la cuenta, el login por usuario también se bloquea
+    const blockedRes = await authService.login(
+      {
+        email: 'CEIPTincer',
+        password: 'Tincer922618006',
+      },
+      {
+        users: [
+          {
+            id: 'local-user-ceiptincer',
+            fullName: 'CEIP Tincer',
+            email: 'ceiptincer@ceplus.app',
+            role: 'user',
+            active: false,
+            createdAt: new Date().toISOString(),
+            schools: [],
+          },
+        ],
+      }
+    );
+    assert.equal(blockedRes.ok, false);
+
+    await authService.logout();
+  } finally {
+    setLocalAuthStorageForTests(null);
+  }
 });
 
 

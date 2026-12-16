@@ -25,6 +25,7 @@ import {
 } from '../types';
 import { formatEuro } from '../utils/calculations';
 import { processSchoolLogoFile } from '../utils/imageUtils';
+import { SchoolInitialMenuImportPayload } from '../utils/schoolInitialMenuImport';
 import { SchoolMenuTemplateSection } from './SchoolMenuTemplateSection';
 
 interface SchoolsViewProps {
@@ -47,6 +48,7 @@ interface SchoolsViewProps {
     city: string;
     logoDataUrl?: string;
     menuTemplate?: SchoolMenuTemplate;
+    initialMenuImport?: SchoolInitialMenuImportPayload | null;
     infantil: number;
     primaria1: number;
     primaria2: number;
@@ -64,6 +66,7 @@ interface SchoolFormState {
   city: string;
   logoDataUrl: string;
   menuTemplate?: SchoolMenuTemplate;
+  initialMenuImport: SchoolInitialMenuImportPayload | null;
   infantil: string;
   primaria1: string;
   primaria2: string;
@@ -78,6 +81,7 @@ function createEmptySchoolForm(): SchoolFormState {
     city: '',
     logoDataUrl: '',
     menuTemplate: undefined,
+    initialMenuImport: null,
     infantil: '45',
     primaria1: '75',
     primaria2: '65',
@@ -199,11 +203,13 @@ export function SchoolsView({
   const [form, setForm] = useState<SchoolFormState>(createEmptySchoolForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [logoProcessing, setLogoProcessing] = useState(false);
+  const [menuAnalyzing, setMenuAnalyzing] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const openCreateModal = () => {
     setForm(createEmptySchoolForm());
     setFormError(null);
+    setMenuAnalyzing(false);
     setIsModalOpen(true);
   };
 
@@ -215,12 +221,14 @@ export function SchoolsView({
       city: school.city === 'Sin especificar' ? '' : school.city,
       logoDataUrl: school.logoDataUrl ?? '',
       menuTemplate: school.menuTemplate,
+      initialMenuImport: null,
       infantil: String(school.diners.infantil),
       primaria1: String(school.diners.primaria1),
       primaria2: String(school.diners.primaria2),
       maxDailyBudget: String(school.maxDailyBudget),
     });
     setFormError(null);
+    setMenuAnalyzing(false);
     setIsModalOpen(true);
   };
 
@@ -310,6 +318,10 @@ export function SchoolsView({
       return;
     }
 
+    if (menuAnalyzing) {
+      return;
+    }
+
     onSaveSchool({
       id: form.id || undefined,
       name,
@@ -317,6 +329,7 @@ export function SchoolsView({
       city,
       logoDataUrl: form.logoDataUrl || undefined,
       menuTemplate: form.menuTemplate,
+      initialMenuImport: form.initialMenuImport,
       infantil,
       primaria1,
       primaria2,
@@ -1036,24 +1049,34 @@ export function SchoolsView({
                 </p>
               </div>
 
-              {/* Formato base de menú semanal del colegio */}
-              <SchoolMenuTemplateSection
-                schoolName={form.name}
-                schoolCode={form.code}
-                schoolCity={form.city}
-                schoolLogoDataUrl={form.logoDataUrl || undefined}
-                template={form.menuTemplate}
-                sampleSchool={
-                  form.id
-                    ? schools.find((s) => s.id === form.id)
-                    : undefined
-                }
-                recipes={recipes}
-                ingredients={ingredients}
-                onChangeTemplate={(nextTemplate) =>
-                  setForm((prev) => ({ ...prev, menuTemplate: nextTemplate }))
-                }
-              />
+              {/* Adjuntar menú para análisis inicial automático */}
+              {(() => {
+                const editingSchool = form.id
+                  ? schools.find((s) => s.id === form.id)
+                  : undefined;
+                const targetRecipes =
+                  editingSchool?.usesCustomCatalog && editingSchool.customRecipes
+                    ? editingSchool.customRecipes
+                    : recipes;
+                const targetIngredients =
+                  editingSchool?.usesCustomCatalog && editingSchool.customIngredients
+                    ? editingSchool.customIngredients
+                    : ingredients;
+
+                return (
+                  <SchoolMenuTemplateSection
+                    schoolName={form.name}
+                    recipes={targetRecipes}
+                    ingredients={targetIngredients}
+                    calendarConfig={editingSchool?.calendarConfig}
+                    initialImport={form.initialMenuImport}
+                    onChangeInitialImport={(nextImport) =>
+                      setForm((prev) => ({ ...prev, initialMenuImport: nextImport }))
+                    }
+                    onAnalyzingChange={setMenuAnalyzing}
+                  />
+                );
+              })()}
 
               <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
                 <button
@@ -1065,10 +1088,14 @@ export function SchoolsView({
                 </button>
                 <button
                   type="submit"
-                  disabled={logoProcessing}
+                  disabled={logoProcessing || menuAnalyzing}
                   className="rounded-md bg-emerald-900 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
                 >
-                  {form.id ? 'Guardar cambios' : 'Crear colegio'}
+                  {menuAnalyzing
+                    ? 'Analizando menú inicial...'
+                    : form.id
+                      ? 'Guardar cambios'
+                      : 'Crear colegio'}
                 </button>
               </div>
             </form>

@@ -8,7 +8,7 @@ export type ModuleId =
   | 'ingredients'
   | 'rules'
   | 'procurement'
-  | 'audit'
+  | 'resources'
   | 'admin';
 
 export type NutritionalGroup =
@@ -211,6 +211,7 @@ export interface TechnicalSheetTemplate {
   updatedAt: string; // ISO-8601
   html: string;
   isCustom?: boolean;
+  useStandard?: boolean;
 }
 
 export interface SchoolMenuTemplate {
@@ -410,6 +411,7 @@ export interface DeliveryNoteItem {
   quantity: number;
   unit: DeliveryNoteUnit;
   unitPrice: number;
+  vatPercent?: number;
   totalAmount: number;
 }
 
@@ -419,6 +421,46 @@ export interface DeliveryNoteData {
   documentNumber: string;
   notes?: string;
   items: DeliveryNoteItem[];
+}
+
+export type DeliveryNoteSortOrder =
+  | 'date_desc'
+  | 'date_asc'
+  | 'amount_desc'
+  | 'amount_asc';
+
+export interface ArchivedDeliveryNote {
+  id: string;
+  schoolId: string;
+  schoolName: string;
+  savedAt: string;
+  documentDate: string;
+  supplierName: string;
+  documentNumber: string;
+  notes?: string;
+  fileName?: string;
+  imageDataUrl?: string;
+  items: DeliveryNoteItem[];
+  subtotalAmount: number;
+  vatAmount: number;
+  totalAmount: number;
+  createdIngredientsCount: number;
+  updatedIngredientsCount: number;
+}
+
+export interface DeliveryNoteSyncOverride {
+  itemId: string;
+  mode: 'update' | 'create' | 'skip';
+  ingredientId?: string;
+  targetPrice?: number;
+}
+
+export interface DeliveryNoteSyncResult {
+  createdCount: number;
+  updatedCount: number;
+  createdNames: string[];
+  updatedNames: string[];
+  archivedNote: ArchivedDeliveryNote;
 }
 
 export interface IngredientPriceUpdate {

@@ -7,7 +7,6 @@ import {
   FileText,
   Loader2,
   ShieldCheck,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -247,8 +246,14 @@ export function NormativeDocumentImporter({
       setReviewRules(matched);
     } catch (err) {
       if (err instanceof GeminiServiceError) {
+        const cleanMessage = err.userMessage
+          .replace(/al servicio de IA/gi, 'al servicio de análisis')
+          .replace(/El servicio de IA/gi, 'El servicio de análisis')
+          .replace(/\s+con IA\b/gi, '')
+          .replace(/\bpor IA\b/gi, 'de forma automática')
+          .replace(/\bla IA\b/gi, 'el sistema');
         setErrorState({
-          message: err.userMessage,
+          message: cleanMessage,
           technicalDetail: err.technicalDetail,
         });
       } else {
@@ -315,7 +320,7 @@ export function NormativeDocumentImporter({
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-emerald-800 shrink-0" aria-hidden="true" />
+                <ShieldCheck className="h-4 w-4 text-emerald-800 shrink-0" aria-hidden="true" />
                 <h2
                   id="normative-import-heading"
                   className="font-display text-base font-bold text-slate-900"
@@ -421,12 +426,12 @@ export function NormativeDocumentImporter({
               {isAnalyzing ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Analizando documento...
+                  Analizando documento normativo...
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  Analizar documento con IA
+                  <FileText className="h-4 w-4" aria-hidden="true" />
+                  Analizar documento normativo
                 </>
               )}
             </button>

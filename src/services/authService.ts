@@ -20,8 +20,11 @@ import { isSupabaseConfigured, supabase } from './supabaseClient';
 
 export const MIN_PASSWORD_LENGTH = 8;
 export const DEFAULT_ADMIN_EMAIL = 'pablorenzogil@gmail.com';
+export const LOGIN_USERNAME_DOMAIN = 'ceplus.app';
 export const LOCAL_SEED_ADMIN_ID = 'local-admin-pablorenzogil';
 export const LOCAL_SEED_ADMIN_EMAIL = 'pablorenzogil@gmail.com';
+export const LOCAL_SEED_TINCER_ID = 'local-user-ceiptincer';
+export const LOCAL_SEED_TINCER_EMAIL = 'ceiptincer@ceplus.app';
 
 const LOCAL_USERS_STORAGE_KEY = 'ceplus_local_auth_users_v1';
 const LOCAL_SESSION_STORAGE_KEY = 'ceplus_local_auth_session_v1';
@@ -163,6 +166,9 @@ function hashLocalPassword(password: string, salt: string): string {
 
 const LOCAL_SEED_ADMIN_SALT = 'ceplus-local-preview-v1';
 const LOCAL_SEED_ADMIN_HASH = hashLocalPassword('admin', LOCAL_SEED_ADMIN_SALT);
+const LOCAL_SEED_TINCER_SALT = 'ceplus-local-tincer-v1';
+const LOCAL_SEED_TINCER_HASH =
+  'd3ea19e245d3907f7a642d013a2c9f9a3e6e322593301710ea89584903ee398c';
 
 export interface RegisterPayload {
   fullName: string;
@@ -281,6 +287,22 @@ export function normalizeEmail(raw: string): string {
   return String(raw ?? '').trim().toLowerCase();
 }
 
+/**
+ * Resuelve un identificador de inicio de sesión flexible (nombre de usuario o correo):
+ * - Si ya contiene '@', se normaliza tal cual como correo electrónico.
+ * - Si no contiene '@', elimina espacios, convierte a minúsculas y añade '@ceplus.app'.
+ */
+export function resolveLoginIdentifierToEmail(raw: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) {
+    return normalizeEmail(trimmed);
+  }
+  const cleanUsername = trimmed.replace(/\s+/g, '').toLowerCase();
+  if (!cleanUsername) return '';
+  return `${cleanUsername}@${LOGIN_USERNAME_DOMAIN}`;
+}
+
 export function isValidEmailFormat(raw: string): boolean {
   const email = normalizeEmail(raw);
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
@@ -321,6 +343,8 @@ export function ensureLocalSeedAdminAccount(
     }
   }
 
+  let mutated = false;
+
   const hasSeedAdmin = accounts.some(
     (acc) => normalizeEmail(acc.email) === LOCAL_SEED_ADMIN_EMAIL
   );
@@ -337,12 +361,34 @@ export function ensureLocalSeedAdminAccount(
       passwordSalt: LOCAL_SEED_ADMIN_SALT,
       passwordHash: LOCAL_SEED_ADMIN_HASH,
     });
-    if (storage) {
-      try {
-        storage.setItem(LOCAL_USERS_STORAGE_KEY, JSON.stringify(accounts));
-      } catch {
-        // Silenciar error de cuota
-      }
+    mutated = true;
+  }
+
+  const hasSeedTincer = accounts.some(
+    (acc) => normalizeEmail(acc.email) === LOCAL_SEED_TINCER_EMAIL
+  );
+
+  if (!hasSeedTincer) {
+    accounts.push({
+      id: LOCAL_SEED_TINCER_ID,
+      fullName: 'CEIP Tincer',
+      email: LOCAL_SEED_TINCER_EMAIL,
+      role: 'user',
+      verified: true,
+      active: true,
+      createdAt: new Date().toISOString(),
+      initialSchoolName: 'CEIP Tincer',
+      passwordSalt: LOCAL_SEED_TINCER_SALT,
+      passwordHash: LOCAL_SEED_TINCER_HASH,
+    });
+    mutated = true;
+  }
+
+  if (mutated && storage) {
+    try {
+      storage.setItem(LOCAL_USERS_STORAGE_KEY, JSON.stringify(accounts));
+    } catch {
+      // Silenciar error de cuota
     }
   }
 
@@ -525,7 +571,7 @@ export function translateSupabaseAuthError(rawMessage: string | undefined): stri
     return 'La clave pública (Anon Key) de Supabase no es válida. Verifica VITE_SUPABASE_ANON_KEY con la clave anon public de tu proyecto en Supabase.';
   }
   if (lower.includes('invalid login credentials')) {
-    return 'Correo electrónico o contraseña incorrectos.';
+    return 'Usuario, correo electrónico o contraseña incorrectos.';
   }
   if (lower.includes('email not confirmed')) {
     return 'Tu correo electrónico aún no está verificado. Introduce el código de 6 dígitos enviado a tu bandeja o solicita uno nuevo.';
@@ -1075,13 +1121,13 @@ class SupabaseAuthService {
       email?: string;
     }>
   > {
-    const email = normalizeEmail(payload.email);
+    const email = resolveLoginIdentifierToEmail(payload.email);
     const password = String(payload.password ?? '');
 
     if (!isValidEmailFormat(email) || !password) {
       return {
         ok: false,
-        error: 'Introduce tu correo electrónico y contraseña.',
+        error: 'Introduce tu usuario o correo electrónico y contraseña.',
       };
     }
 
@@ -1094,7 +1140,7 @@ class SupabaseAuthService {
     }
 
     // Modo local (vista previa sin Supabase activo): validación directa en localStorage
-    // sin exigir 8 caracteres mínimos en el inicio de sesión para la cuenta base admin
+    // sin exigir 8 caracteres mínimos en el inicio de sesión para cuentas precargadas
     if (isLocalAuthMode()) {
       const accounts = ensureLocalSeedAdminAccount();
       const found = accounts.find((acc) => normalizeEmail(acc.email) === email);
@@ -1102,7 +1148,7 @@ class SupabaseAuthService {
       if (!found) {
         return {
           ok: false,
-          error: 'Correo electrónico o contraseña incorrectos.',
+          error: 'Usuario, correo electrónico o contraseña incorrectos.',
         };
       }
 
@@ -1110,7 +1156,7 @@ class SupabaseAuthService {
       if (candidateHash !== found.passwordHash) {
         return {
           ok: false,
-          error: 'Correo electrónico o contraseña incorrectos.',
+          error: 'Usuario, correo electrónico o contraseña incorrectos.',
         };
       }
 

@@ -25,6 +25,12 @@ import {
   MenuSeason,
   sanitizeAiFoodBannerSvg,
 } from '../utils/menuVisuals';
+import {
+  ExtractedInitialMenuDocument,
+  ExtractedMenuDay,
+  isValidIsoDateKey,
+  normalizeDayOfWeekLabel,
+} from '../utils/schoolInitialMenuImport';
 
 export const GEMINI_PROXY_ENDPOINT = '/api/gemini';
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
@@ -236,13 +242,13 @@ export async function callGeminiProxy(
 
   const body = await parseJsonFetchResponse(
     response,
-    'No se pudo completar la consulta al servicio de IA'
+    'No se pudo completar el análisis del documento'
   );
 
   const text = typeof body.text === 'string' ? body.text : '';
   if (!text.trim()) {
     throw new GeminiServiceError(
-      'El servicio de IA devolvió una respuesta vacía.',
+      'El servicio de análisis devolvió una respuesta vacía.',
       `Respuesta sin campo "text" desde ${GEMINI_PROXY_ENDPOINT}.`,
       502
     );
@@ -286,7 +292,7 @@ async function runWithAiStudioPreviewFallback<T>(
     });
     const fallbackJson = await parseJsonFetchResponse(
       fallbackResponse,
-      'No se pudo completar el análisis con IA en vista previa'
+      'No se pudo completar el análisis automático en vista previa'
     );
     return fallbackJson as unknown as T;
   }
@@ -567,6 +573,7 @@ export async function analyzeDeliveryNoteImage(params: {
             quantity: { type: 'NUMBER', description: 'Cantidad entregada.' },
             unit: { type: 'STRING', description: 'Unidad de medida: kg, L o ud.' },
             unitPrice: { type: 'NUMBER', description: 'Precio unitario en euros (€).' },
+            vatPercent: { type: 'NUMBER', description: 'Porcentaje de IVA aplicable si aparece (ej. 4, 10, 21). Opcional.' },
             totalAmount: { type: 'NUMBER', description: 'Importe total de la línea en euros (€).' },
           },
           required: ['productName', 'quantity', 'unit', 'unitPrice', 'totalAmount'],
@@ -608,6 +615,7 @@ export async function analyzeDeliveryNoteImage(params: {
           quantity?: number;
           unit?: string;
           unitPrice?: number;
+          vatPercent?: number;
           totalAmount?: number;
         }>;
       }>(proxyResult.text);
@@ -619,6 +627,7 @@ export async function analyzeDeliveryNoteImage(params: {
               const quantity = toSafeNumber(it.quantity);
               let unitPrice = toSafeNumber(it.unitPrice);
               let totalAmount = toSafeNumber(it.totalAmount);
+              const vatPercent = toSafeNumber(it.vatPercent);
 
               if (totalAmount === 0 && quantity > 0 && unitPrice > 0) {
                 totalAmount = Number((quantity * unitPrice).toFixed(2));
@@ -632,6 +641,7 @@ export async function analyzeDeliveryNoteImage(params: {
                 quantity,
                 unit: normalizeUnit(it.unit),
                 unitPrice: Number(unitPrice.toFixed(2)),
+                vatPercent: vatPercent > 0 ? Number(vatPercent.toFixed(2)) : 0,
                 totalAmount: Number(totalAmount.toFixed(2)),
               };
             })
@@ -945,6 +955,7 @@ export interface GeneratedRecipeSheetResult {
 
 export async function generateRecipeSheet(params: {
   dishName: string;
+  courseHint?: CourseType;
   existingIngredients: Array<{
     id: string;
     name: string;
@@ -982,6 +993,9 @@ export async function generateRecipeSheet(params: {
   const prompt = [
     'Eres un nutricionista y jefe de cocina experto en colectividades escolares en España (guías AESAN / NAOS y control APPCC).',
     `Elabora la ficha técnica profesional completa para el plato escolar: "${cleanDishName}".`,
+    params.courseHint
+      ? `Posición detectada en el menú del centro: ${params.courseHint}.`
+      : '',
     '',
     'BASE DE DATOS DE INGREDIENTES DISPONIBLES EN EL COLEGIO:',
     catalogText,
@@ -1304,21 +1318,22 @@ export async function analyzeTemplateDocument(params: {
     '1. Devuelve un documento HTML completo (`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><style>...</style></head><body>...</body></html>`) con CSS embebido limpio, compatible con impresión A4 (`@page { size: A4; margin: 12mm; }`) y exportación a Word (usa tablas HTML clásicas para rejillas multi-columna).',
     '2. NO incluyas etiquetas `<script>`, `<iframe>`, `@import`, fuentes externas ni manejadores `on*`.',
     '3. Sustituye todos los datos de ejemplo del documento modelo por estos marcadores dinámicos EXACTOS de CEPlus donde corresponda:',
-    '   - {{logo_colegio}} (logotipo del colegio)',
+    '   - {{logo_colegio}} (logotipo del colegio: encuádralo SIEMPRE fijo en la esquina superior izquierda de la cabecera en un recuadro proporcionado de 64x64px sin desbordarse)',
     '   - {{nombre_colegio}} (nombre del colegio)',
     '   - {{codigo_colegio}} (código y localidad del centro)',
+    '   - {{comensales_centro}} (número total de comensales/raciones del centro: muéstralo visible en la cabecera)',
     '   - {{fecha_emision}} (fecha de emisión)',
     '   - {{nombre_plato}} (nombre del plato)',
     '   - {{tipo_plato}} (Primero, Segundo o Postre)',
     '   - {{grupo_nutricional}} (grupo nutricional)',
     '   - {{tecnica_culinaria}} (técnica culinaria)',
-    '   - {{tabla_ingredientes}} (tabla HTML completa de ingredientes, gramajes, merma y coste; estiliza `table.ceplus-ing-table` para que encaje con el modelo)',
-    '   - {{gramajes}} (resumen de pesos netos por tramo de edad)',
-    '   - {{coste_racion}} (tabla HTML de coste por ración en 3 tramos; estiliza `table.ceplus-cost-table`)',
-    '   - {{alergenos}} (declaración de alérgenos obligatorios)',
+    '   - {{tabla_ingredientes}} (tabla HTML completa de ingredientes con doble gramaje —1 ración y total del centro— y merma, SIN costes; estiliza `table.ceplus-ing-table` para que encaje con el modelo)',
+    '   - {{gramajes}} (peso neto total por ración)',
+    '   - {{gramajes_total_centro}} (peso neto total para todos los comensales del centro)',
+    '   - {{alergenos}} (alérgenos presentes en el plato)',
     '   - {{elaboracion}} (pasos de elaboración)',
     '   - {{appcc}} (control APPCC y temperaturas críticas)',
-    '4. Asegúrate de incluir al menos {{logo_colegio}}, {{nombre_colegio}}, {{nombre_plato}}, {{tabla_ingredientes}}, {{coste_racion}}, {{alergenos}}, {{elaboracion}} y {{appcc}} respetando el orden, estética y títulos exactos del modelo subido.',
+    '4. NO incluyas ningún bloque ni columna de costes o precios en la ficha técnica de cocina. Asegúrate de incluir al menos {{logo_colegio}} (siempre arriba a la izquierda), {{nombre_colegio}}, {{comensales_centro}}, {{nombre_plato}}, {{tabla_ingredientes}}, {{alergenos}}, {{elaboracion}} y {{appcc}} respetando el orden, estética y títulos del modelo subido.',
     'Devuelve únicamente JSON válido conforme al esquema.',
   ].join('\n');
 
@@ -1370,7 +1385,7 @@ export async function analyzeTemplateDocument(params: {
       const rawHtml = String(parsed.html ?? '').trim();
       if (rawHtml.length < 40) {
         throw new GeminiServiceError(
-          'La IA devolvió una plantilla HTML vacía o incompleta.',
+          'No se pudo generar una plantilla válida a partir del documento adjuntado.',
           'JSON_INVALID: Plantilla HTML insuficiente.',
           502
         );
@@ -1656,4 +1671,236 @@ export async function generateSeasonalMenuIllustration(params: {
   };
 }
 
+// ============================================================================
+// 6. EXTRACCIÓN DE MENÚ INICIAL AL CREAR / EDITAR UN COLEGIO (FECHAS + PLATOS)
+// ============================================================================
 
+export async function extractSchoolMenuFromDocument(params: {
+  fileName: string;
+  schoolName?: string;
+  mimeType?: string;
+  fileBase64?: string;
+  textContent?: string;
+  referenceYear?: number;
+  signal?: AbortSignal;
+}): Promise<ExtractedInitialMenuDocument> {
+  const safeFileName = params.fileName.trim() || 'menu-inicial';
+  const lowerName = safeFileName.toLowerCase();
+  const cleanedBinary = cleanBase64Payload(params.fileBase64 ?? '');
+  const normalizedMime = (
+    params.mimeType?.trim().toLowerCase() ||
+    cleanedBinary.detectedMimeType ||
+    ''
+  );
+
+  const hasText =
+    typeof params.textContent === 'string' && params.textContent.trim().length >= 10;
+  const hasBinary = cleanedBinary.base64.length >= 20;
+
+  if (!hasText && !hasBinary) {
+    throw new GeminiServiceError(
+      'Adjunta un archivo de menú válido en formato PDF, imagen (JPG/PNG/WebP), Word (.docx), HTML, CSV o texto.',
+      'HTTP 400: Archivo de menú inicial vacío.',
+      400
+    );
+  }
+
+  const parts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [];
+
+  const isDocx =
+    normalizedMime ===
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    lowerName.endsWith('.docx');
+
+  if (hasText && !isDocx) {
+    parts.push({
+      text: `CONTENIDO DEL DOCUMENTO DE MENÚ ("${safeFileName}"):\n\n${String(params.textContent).slice(0, 50000)}`,
+    });
+  } else if (isDocx && hasBinary) {
+    const extractedDocx = await extractDocxStructureTextFromBase64(cleanedBinary.base64);
+    parts.push({
+      text: `CONTENIDO EXTRAÍDO DEL DOCUMENTO WORD ("${safeFileName}"):\n\n${extractedDocx}`,
+    });
+  } else if (hasBinary) {
+    let safeMime = '';
+    if (normalizedMime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+      safeMime = 'application/pdf';
+    } else if (ALLOWED_IMAGE_MIME_TYPES.has(normalizedMime)) {
+      safeMime = normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime;
+    } else if (lowerName.endsWith('.doc')) {
+      const bytes = decodeBase64ToBytes(cleanedBinary.base64);
+      const decodedText = new TextDecoder('utf-8', { fatal: false })
+        .decode(bytes)
+        .replace(/[^\x20-\x7E\xA0-\xFF\n\r\t]/g, ' ')
+        .replace(/\s{3,}/g, '\n')
+        .trim();
+      if (decodedText.length >= 15) {
+        parts.push({
+          text: `CONTENIDO EXTRAÍDO DEL DOCUMENTO ("${safeFileName}"):\n\n${decodedText.slice(0, 45000)}`,
+        });
+      } else {
+        throw new GeminiServiceError(
+          'El archivo .doc binario antiguo no se puede leer directamente. Guárdalo en PDF o .docx e inténtalo de nuevo.',
+          'HTTP 400: Archivo .doc binario sin texto legible.',
+          400
+        );
+      }
+    } else {
+      throw new GeminiServiceError(
+        'Formato de archivo no soportado. Usa PDF, imagen (JPG/PNG/WebP), Word (.docx), HTML, CSV o texto.',
+        `HTTP 400: mimeType no soportado ("${normalizedMime || 'vacío'}").`,
+        400
+      );
+    }
+
+    if (safeMime) {
+      parts.push({
+        inlineData: {
+          mimeType: safeMime,
+          data: cleanedBinary.base64,
+        },
+      });
+    }
+  }
+
+  const refYear = params.referenceYear ?? new Date().getFullYear();
+
+  const prompt = [
+    'Eres un especialista en digitalización de menús de comedores escolares en España.',
+    `Analiza el documento adjunto ("${safeFileName}") para el centro "${params.schoolName?.trim() || 'Colegio'}" y extrae TODOS los días del menú con sus platos de Primero, Segundo y Postre.`,
+    '',
+    'REGLAS ESTRICTAS DE EXTRACCIÓN:',
+    `1. FECHAS: Si el documento indica fechas concretas (pasadas o futuras, ej. "Lunes 9 de noviembre", "14/10/2026", calendario mensual de un mes concreto), pon "hasExplicitDates": true y devuelve cada día con su fecha exacta "date" en formato ISO YYYY-MM-DD (si el documento indica mes y día pero omite el año, usa ${refYear}).`,
+    '2. SIN FECHAS: Si el documento NO contiene fechas de calendario (por ejemplo, solo indica "Lunes, Martes, Miércoles, Jueves, Viernes" o "Semana 1 / Día 1..."), pon "hasExplicitDates": false y deja "date" vacío "".',
+    '3. DÍA DE LA SEMANA: Cuando aparezca el día de la semana, rellena "dayOfWeek" con exactamente uno de: "lunes", "martes", "miercoles", "jueves", "viernes". Si hay varias semanas sin fechas, usa "weekIndex" (0, 1, 2, ...).',
+    '4. PLATOS: Limpia viñetas, alérgenos entre paréntesis o notas de guarnición irrelevantes para obtener nombres limpios y naturales en español en "primero", "segundo" y "postre" (ej. "Lentejas estofadas con verduras", "Merluza al horno con ensalada", "Manzana fresca").',
+    '5. FESTIVOS: Si un día está marcado como festivo o no lectivo en el documento, pon "isHoliday": true y "holidayReason" con el motivo.',
+    'Devuelve únicamente JSON válido conforme al esquema.',
+  ].join('\n');
+
+  parts.push({ text: prompt });
+
+  const responseSchema = {
+    type: 'OBJECT',
+    properties: {
+      summary: {
+        type: 'STRING',
+        description:
+          'Resumen corto en español del menú detectado (ej. "Menú escolar de noviembre (4 semanas)" o "Menú semanal de 5 días").',
+      },
+      hasExplicitDates: {
+        type: 'BOOLEAN',
+        description:
+          'true solo si el documento contiene fechas concretas de calendario; false si no indica fechas.',
+      },
+      days: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            date: {
+              type: 'STRING',
+              description: 'Fecha exacta YYYY-MM-DD si aparece en el documento; vacío "" si no hay fechas.',
+            },
+            dayOfWeek: {
+              type: 'STRING',
+              description: 'lunes, martes, miercoles, jueves o viernes',
+            },
+            weekIndex: {
+              type: 'INTEGER',
+              description: 'Índice de semana (0, 1, 2...) para menús multi-semana sin fechas.',
+            },
+            primero: { type: 'STRING' },
+            segundo: { type: 'STRING' },
+            postre: { type: 'STRING' },
+            isHoliday: { type: 'BOOLEAN' },
+            holidayReason: { type: 'STRING' },
+          },
+        },
+      },
+    },
+    required: ['summary', 'hasExplicitDates', 'days'],
+  };
+
+  const proxyResult = await callGeminiProxy({
+    model: DEFAULT_GEMINI_MODEL,
+    contents: { parts },
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema,
+      thinkingConfig: { thinkingLevel: 'LOW' },
+    },
+    signal: params.signal,
+  });
+
+  const parsed = parseGeminiJsonResponse<{
+    summary?: string;
+    hasExplicitDates?: boolean;
+    days?: Array<{
+      date?: unknown;
+      dayOfWeek?: unknown;
+      weekIndex?: unknown;
+      primero?: unknown;
+      segundo?: unknown;
+      postre?: unknown;
+      isHoliday?: unknown;
+      holidayReason?: unknown;
+    }>;
+  }>(proxyResult.text);
+
+  const rawDays = Array.isArray(parsed.days) ? parsed.days : [];
+  const normalizedDays: ExtractedMenuDay[] = rawDays
+    .map((item): ExtractedMenuDay | null => {
+      if (!item || typeof item !== 'object') return null;
+      const isHoliday = Boolean(item.isHoliday);
+      const primero = String(item.primero ?? '').trim() || undefined;
+      const segundo = String(item.segundo ?? '').trim() || undefined;
+      const postre = String(item.postre ?? '').trim() || undefined;
+      if (!isHoliday && !primero && !segundo && !postre) return null;
+
+      const rawDate = String(item.date ?? '').trim();
+      const validDate = isValidIsoDateKey(rawDate) ? rawDate : undefined;
+      const dayOfWeek = normalizeDayOfWeekLabel(item.dayOfWeek);
+      const weekIndex =
+        typeof item.weekIndex === 'number' && Number.isFinite(item.weekIndex)
+          ? Math.max(0, Math.floor(item.weekIndex))
+          : undefined;
+
+      return {
+        ...(validDate ? { date: validDate } : {}),
+        ...(dayOfWeek ? { dayOfWeek } : {}),
+        ...(weekIndex !== undefined ? { weekIndex } : {}),
+        ...(primero ? { primero } : {}),
+        ...(segundo ? { segundo } : {}),
+        ...(postre ? { postre } : {}),
+        ...(isHoliday
+          ? {
+              isHoliday: true,
+              holidayReason: String(item.holidayReason ?? '').trim() || 'Festivo',
+            }
+          : {}),
+      };
+    })
+    .filter((d): d is ExtractedMenuDay => d !== null);
+
+  if (normalizedDays.length === 0) {
+    throw new GeminiServiceError(
+      'No se detectaron días ni platos en el archivo adjunto. Comprueba que el menú sea legible e inténtalo de nuevo.',
+      'JSON_INVALID: Lista de días vacía en el menú inicial.',
+      502
+    );
+  }
+
+  const anyValidDate = normalizedDays.some((d) => Boolean(d.date));
+
+  return {
+    fileName: safeFileName,
+    summary:
+      String(parsed.summary ?? '').trim() ||
+      `Menú inicial detectado (${normalizedDays.length} ${normalizedDays.length === 1 ? 'día' : 'días'})`,
+    hasExplicitDates: Boolean(parsed.hasExplicitDates) && anyValidDate,
+    days: normalizedDays,
+  };
+}

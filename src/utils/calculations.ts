@@ -67,6 +67,95 @@ export function calculateRecipeCostByAge(
   };
 }
 
+export interface UnifiedIngredientLineMetric {
+  ingredientId: string;
+  ingredient?: Ingredient;
+  unifiedNetGrams: number;
+  unifiedGrossGrams: number;
+  wastePercent: number;
+  netPricePerUnit: number;
+  costPerServing: number;
+}
+
+export interface UnifiedRecipeBreakdown {
+  lines: UnifiedIngredientLineMetric[];
+  totalNetGrams: number;
+  totalGrossGrams: number;
+  costPerServing: number;
+  totalDiners: number;
+  totalCostForDiners: number;
+}
+
+/**
+ * Calcula internamente el gramaje unificado por ración a partir de la media de las
+ * tres etapas escolares con un +10% de margen, redondeado a un número entero limpio.
+ */
+export function calculateUnifiedPortionGrams(grams: AgeGrams): number {
+  const mean = (grams.infantil + grams.primaria1 + grams.primaria2) / 3;
+  return Math.max(1, Math.round(mean * 1.1));
+}
+
+/**
+ * Calcula el escandallo y coste medio unificado de un plato por ración.
+ * Si hay comensales configurados, calcula el coste total para el total de comensales
+ * y lo divide entre el total de comensales, manteniendo coherencia exacta con los costes por ingrediente.
+ */
+export function calculateUnifiedRecipeBreakdown(
+  recipe: Recipe,
+  ingredientsMap: Map<string, Ingredient>,
+  diners?: DinersByAge
+): UnifiedRecipeBreakdown {
+  const lines: UnifiedIngredientLineMetric[] = [];
+  let totalNetGrams = 0;
+  let totalGrossGrams = 0;
+  let sumLineCosts = 0;
+
+  for (const line of recipe.ingredients) {
+    const ing = ingredientsMap.get(line.ingredientId);
+    const wastePercent = ing?.wastePercent ?? 0;
+    const netPricePerUnit = ing
+      ? calculateNetRealPrice(ing.pricePerUnit, ing.wastePercent)
+      : 0;
+    const unifiedNetGrams = calculateUnifiedPortionGrams(line.grams);
+    const unifiedGrossGrams = Math.round(
+      calculateGrossGrams(unifiedNetGrams, wastePercent)
+    );
+    const costPerServing = (unifiedNetGrams / 1000) * netPricePerUnit;
+
+    totalNetGrams += unifiedNetGrams;
+    totalGrossGrams += unifiedGrossGrams;
+    sumLineCosts += costPerServing;
+
+    lines.push({
+      ingredientId: line.ingredientId,
+      ingredient: ing,
+      unifiedNetGrams,
+      unifiedGrossGrams,
+      wastePercent,
+      netPricePerUnit,
+      costPerServing,
+    });
+  }
+
+  const totalDiners = diners
+    ? Math.max(0, diners.infantil) +
+      Math.max(0, diners.primaria1) +
+      Math.max(0, diners.primaria2)
+    : 0;
+  const effectiveDiners = totalDiners > 0 ? totalDiners : 1;
+  const totalCostForDiners = sumLineCosts * effectiveDiners;
+  const costPerServing = totalCostForDiners / effectiveDiners;
+
+  return {
+    lines,
+    totalNetGrams,
+    totalGrossGrams,
+    costPerServing,
+    totalDiners,
+    totalCostForDiners: totalDiners > 0 ? totalCostForDiners : sumLineCosts,
+  };
+}
+
 /**
  * Suma automática y sin duplicados de todos los alérgenos presentes en los ingredientes del plato.
  */

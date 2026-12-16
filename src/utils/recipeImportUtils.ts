@@ -9,7 +9,10 @@ import {
   Recipe,
   RecipeIngredientLine,
 } from '../types';
-import { calculateNetRealPrice } from './calculations';
+import {
+  calculateNetRealPrice,
+  calculateUnifiedPortionGrams,
+} from './calculations';
 
 export const MAX_BATCH_DISHES = 30;
 
@@ -303,8 +306,7 @@ export function inferProductType(
  * los tres tramos escolares con un 10% de margen de seguridad, redondeado al entero.
  */
 export function computeUnifiedPortionGrams(grams: AgeGrams): number {
-  const mean = (grams.infantil + grams.primaria1 + grams.primaria2) / 3;
-  return Math.max(1, Math.round(mean * 1.1));
+  return calculateUnifiedPortionGrams(grams);
 }
 
 /**

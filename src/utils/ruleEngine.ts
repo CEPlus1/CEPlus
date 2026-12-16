@@ -1,4 +1,5 @@
 import {
+  CourseType,
   DAYS_OF_WEEK,
   DayMenu,
   DayOfWeek,
@@ -18,6 +19,11 @@ import {
   formatEuro,
   formatNumber,
 } from './calculations';
+
+export interface IncompleteDayAlert {
+  day: DayOfWeek;
+  missingCourses: CourseType[];
+}
 
 const DAY_LABELS: Record<DayOfWeek, string> = {
   lunes: 'Lunes',
@@ -75,6 +81,7 @@ export function validateWeekMenu(
   holidayCount: number;
   costByDay: Record<string, number>;
   sourcingStats: SourcingStats;
+  incompleteDays: IncompleteDayAlert[];
 } {
   const recipesMap = new Map(recipes.map((r) => [r.id, r]));
   const ingredientsMap = new Map(ingredients.map((i) => [i.id, i]));
@@ -497,6 +504,22 @@ export function validateWeekMenu(
   const passedCount = active.filter((e) => e.status === 'pass').length;
   const failedCount = active.filter((e) => e.status === 'fail').length;
 
+  // Detectar días lectivos con huecos pendientes (falta Primero, Segundo o Postre)
+  // cuando la semana ya tiene algún plato planificado.
+  const incompleteDays: IncompleteDayAlert[] = [];
+  if (costStats.plannedDays > 0) {
+    for (const id of activeDayIds) {
+      const { primero, segundo, postre } = getDayRecipes(week.days[id], recipesMap);
+      const missingCourses: CourseType[] = [];
+      if (!primero) missingCourses.push('Primero');
+      if (!segundo) missingCourses.push('Segundo');
+      if (!postre) missingCourses.push('Postre');
+      if (missingCourses.length > 0) {
+        incompleteDays.push({ day: id, missingCourses });
+      }
+    }
+  }
+
   return {
     evaluations,
     passedCount,
@@ -504,13 +527,16 @@ export function validateWeekMenu(
     isFullyCompliant:
       schoolDaysCount === 0
         ? true
-        : failedCount === 0 && costStats.plannedDays === schoolDaysCount,
+        : failedCount === 0 &&
+          costStats.plannedDays === schoolDaysCount &&
+          incompleteDays.length === 0,
     dailyAverageCost: costStats.dailyAverage,
     plannedDays: costStats.plannedDays,
     schoolDaysCount,
     holidayCount,
     costByDay: costStats.byDay,
     sourcingStats,
+    incompleteDays,
   };
 }
 

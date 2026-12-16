@@ -2,8 +2,8 @@ import {
   BookOpen,
   Building2,
   CalendarDays,
-  History,
   KeyRound,
+  Library,
   Lock,
   LogOut,
   Package,
@@ -41,7 +41,6 @@ interface SidebarProps {
     ingredients: number;
     recipes: number;
     activeRules: number;
-    auditLogs: number;
     managedUsers?: number;
   };
 }
@@ -56,9 +55,9 @@ const NAV_ITEMS: {
   { id: 'employees', label: 'Empleados', icon: Users },
   { id: 'recipes', label: 'Recetario y escandallos', icon: BookOpen },
   { id: 'ingredients', label: 'Ingredientes y proveedores', icon: Package },
-  { id: 'rules', label: 'Motor normativo', icon: ShieldCheck },
   { id: 'procurement', label: 'Pedidos y producción', icon: ShoppingCart },
-  { id: 'audit', label: 'Registro de cambios', icon: History },
+  { id: 'rules', label: 'Motor normativo', icon: ShieldCheck },
+  { id: 'resources', label: 'Recursos y Enlaces', icon: Library },
 ];
 
 export function Sidebar({
@@ -92,7 +91,6 @@ export function Sidebar({
     if (id === 'ingredients') return String(counts.ingredients);
     if (id === 'recipes') return String(counts.recipes);
     if (id === 'rules') return String(counts.activeRules);
-    if (id === 'audit') return String(counts.auditLogs);
     return null;
   };
 

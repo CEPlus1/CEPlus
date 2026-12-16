@@ -19,6 +19,7 @@ import {
 import { MouseEvent, useEffect, useMemo, useState } from 'react';
 import {
   ALLERGENS,
+  DAYS_OF_WEEK,
   DayMenu,
   DayOfWeek,
   DinersByAge,
@@ -840,7 +841,11 @@ export function PlannerView({
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-700">
                         <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        {val.failedCount} alerta{val.failedCount === 1 ? '' : 's'}
+                        {val.failedCount > 0 && val.incompleteDays.length > 0
+                          ? `${val.failedCount} alerta${val.failedCount === 1 ? '' : 's'} · ${val.incompleteDays.length} día${val.incompleteDays.length === 1 ? '' : 's'} pendiente${val.incompleteDays.length === 1 ? '' : 's'}`
+                          : val.incompleteDays.length > 0
+                            ? `${val.incompleteDays.length} día${val.incompleteDays.length === 1 ? '' : 's'} con plato pendiente`
+                            : `${val.failedCount} alerta${val.failedCount === 1 ? '' : 's'}`}
                       </span>
                     )}
                   </button>
@@ -892,25 +897,32 @@ export function PlannerView({
                       diners
                     );
                     const issues = dayReasons.get(dayInfo.dayOfWeek) ?? [];
+                    const incompleteInfo = val.incompleteDays.find(
+                      (item) => item.day === dayInfo.dayOfWeek
+                    );
                     const hasCompleteDay = Boolean(p && s && d);
 
                     const dotColor = holidayMeta
                       ? holidayMeta.uiDotClass
-                      : !dayCost.hasAnyDish
+                      : !dayCost.hasAnyDish && !incompleteInfo
                         ? 'bg-slate-300'
-                        : issues.length > 0 || (!val.isFullyCompliant && !hasCompleteDay)
+                        : issues.length > 0
                           ? 'bg-red-600'
-                          : 'bg-emerald-600';
+                          : incompleteInfo || (!val.isFullyCompliant && !hasCompleteDay)
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-600';
 
                     const statusText = holidayMeta
                       ? holiday?.reason
                         ? `${holidayMeta.shortLabel}: ${holiday.reason}`
                         : holidayMeta.shortLabel
-                      : !dayCost.hasAnyDish
-                        ? 'Sin planificar'
-                        : issues.length > 0
-                          ? `Alerta: ${issues.join(', ')}`
-                          : 'Cumple normativa';
+                      : incompleteInfo
+                        ? `Plato pendiente: falta ${incompleteInfo.missingCourses.join(', ')}`
+                        : !dayCost.hasAnyDish
+                          ? 'Sin planificar'
+                          : issues.length > 0
+                            ? `Alerta: ${issues.join(', ')}`
+                            : 'Cumple normativa';
 
                     const isOutsideMonth = !dayInfo.inTargetMonth;
 
@@ -1008,29 +1020,60 @@ export function PlannerView({
                                 <span className="font-mono text-[10px] font-semibold text-slate-400 shrink-0 pt-0.5">
                                   1.º
                                 </span>
-                                <span className="truncate" title={p?.name}>
-                                  {p?.name ?? '—'}
+                                <span
+                                  className={`truncate ${
+                                    !p && incompleteInfo
+                                      ? 'font-semibold text-amber-800'
+                                      : ''
+                                  }`}
+                                  title={p?.name ?? 'Plato pendiente'}
+                                >
+                                  {p?.name ?? (incompleteInfo ? 'Pendiente' : '—')}
                                 </span>
                               </div>
                               <div className="flex gap-1.5 text-slate-800">
                                 <span className="font-mono text-[10px] font-semibold text-slate-400 shrink-0 pt-0.5">
                                   2.º
                                 </span>
-                                <span className="truncate" title={s?.name}>
-                                  {s?.name ?? '—'}
+                                <span
+                                  className={`truncate ${
+                                    !s && incompleteInfo
+                                      ? 'font-semibold text-amber-800'
+                                      : ''
+                                  }`}
+                                  title={s?.name ?? 'Plato pendiente'}
+                                >
+                                  {s?.name ?? (incompleteInfo ? 'Pendiente' : '—')}
                                 </span>
                               </div>
                               <div className="flex gap-1.5 text-slate-600">
                                 <span className="font-mono text-[10px] font-semibold text-slate-400 shrink-0 pt-0.5">
                                   P.
                                 </span>
-                                <span className="truncate" title={d?.name}>
-                                  {d?.name ?? '—'}
+                                <span
+                                  className={`truncate ${
+                                    !d && incompleteInfo
+                                      ? 'font-semibold text-amber-800'
+                                      : ''
+                                  }`}
+                                  title={d?.name ?? 'Plato pendiente'}
+                                >
+                                  {d?.name ?? (incompleteInfo ? 'Pendiente' : '—')}
                                 </span>
                               </div>
                             </div>
                           )}
                         </div>
+
+                        {!isOutsideMonth && !holiday && incompleteInfo && (
+                          <div
+                            data-testid={`month-day-incomplete-${dayInfo.dateKey}`}
+                            className="mt-2 truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-900"
+                            title={`Plato pendiente: falta ${incompleteInfo.missingCourses.join(', ')}`}
+                          >
+                            Falta {incompleteInfo.missingCourses.join(', ')}
+                          </div>
+                        )}
 
                         {!isOutsideMonth &&
                           !holiday &&
@@ -1038,7 +1081,7 @@ export function PlannerView({
                           dayCost.hasAnyDish &&
                           issues.length > 0 && (
                             <div
-                              className="mt-2 truncate text-[10.5px] font-medium text-red-700"
+                              className="mt-1.5 truncate text-[10.5px] font-medium text-red-700"
                               title={issues.join(' · ')}
                             >
                               {issues[0]}
@@ -1160,7 +1203,11 @@ export function PlannerView({
                   ? 'Vacía'
                   : val.isFullyCompliant
                     ? 'Cumple'
-                    : `${val.failedCount} aviso${val.failedCount === 1 ? '' : 's'}`;
+                    : val.failedCount > 0 && val.incompleteDays.length > 0
+                      ? `${val.failedCount + val.incompleteDays.length} avisos`
+                      : val.incompleteDays.length > 0
+                        ? `${val.incompleteDays.length} pendiente${val.incompleteDays.length === 1 ? '' : 's'}`
+                        : `${val.failedCount} aviso${val.failedCount === 1 ? '' : 's'}`;
 
             return (
               <button
@@ -1243,6 +1290,9 @@ export function PlannerView({
             );
 
             const dayIssues = activeFailingDayReasons.get(dayInfo.dayOfWeek) ?? [];
+            const dayIncomplete = activeValidation.incompleteDays.find(
+              (item) => item.day === dayInfo.dayOfWeek
+            );
 
             return (
               <section
@@ -1259,9 +1309,11 @@ export function PlannerView({
                     ? holidayMeta.uiCardClass
                     : dayIssues.length > 0
                       ? 'border-red-300 bg-white'
-                      : dayInfo.isToday
-                        ? 'border-emerald-600 bg-white ring-1 ring-emerald-600/20'
-                        : 'border-slate-200 bg-white'
+                      : dayIncomplete
+                        ? 'border-amber-400 bg-amber-50/15'
+                        : dayInfo.isToday
+                          ? 'border-emerald-600 bg-white ring-1 ring-emerald-600/20'
+                          : 'border-slate-200 bg-white'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 mb-3">
@@ -1277,6 +1329,15 @@ export function PlannerView({
                     {!dayInfo.inTargetMonth && (
                       <span className="text-[11px] text-slate-400">
                         · Mes adyacente
+                      </span>
+                    )}
+                    {!holiday && dayIncomplete && (
+                      <span
+                        data-testid={`day-incomplete-alert-${dayInfo.dateKey}`}
+                        className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900"
+                      >
+                        <AlertCircle className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                        Plato pendiente: falta {dayIncomplete.missingCourses.join(', ')}
                       </span>
                     )}
                     {!holiday && dayIssues.length > 0 && (
@@ -1381,7 +1442,11 @@ export function PlannerView({
                               dayInfo.fullDateLabel
                             )
                           }
-                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+                          className={`w-full rounded-md border px-2.5 py-2 text-xs focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15 ${
+                            dayIncomplete && !dayMenu.primeroId
+                              ? 'border-amber-400 bg-amber-50/50 text-amber-950 font-medium'
+                              : 'border-slate-300 bg-white text-slate-900'
+                          }`}
                         >
                           <option value="">— Seleccionar primero —</option>
                           {primeros.map((r) => (
@@ -1415,7 +1480,11 @@ export function PlannerView({
                               dayInfo.fullDateLabel
                             )
                           }
-                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+                          className={`w-full rounded-md border px-2.5 py-2 text-xs focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15 ${
+                            dayIncomplete && !dayMenu.segundoId
+                              ? 'border-amber-400 bg-amber-50/50 text-amber-950 font-medium'
+                              : 'border-slate-300 bg-white text-slate-900'
+                          }`}
                         >
                           <option value="">— Seleccionar segundo —</option>
                           {segundos.map((r) => (
@@ -1449,7 +1518,11 @@ export function PlannerView({
                               dayInfo.fullDateLabel
                             )
                           }
-                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+                          className={`w-full rounded-md border px-2.5 py-2 text-xs focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15 ${
+                            dayIncomplete && !dayMenu.postreId
+                              ? 'border-amber-400 bg-amber-50/50 text-amber-950 font-medium'
+                              : 'border-slate-300 bg-white text-slate-900'
+                          }`}
                         >
                           <option value="">— Seleccionar postre —</option>
                           {postres.map((r) => (
@@ -1517,12 +1590,40 @@ export function PlannerView({
                 ) : (
                   <>
                     <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {activeValidation.failedCount} incumplimiento
-                    {activeValidation.failedCount === 1 ? '' : 's'}
+                    {activeValidation.failedCount > 0 &&
+                    activeValidation.incompleteDays.length > 0
+                      ? `${activeValidation.failedCount} incumpl. · ${activeValidation.incompleteDays.length} pendiente${activeValidation.incompleteDays.length === 1 ? '' : 's'}`
+                      : activeValidation.incompleteDays.length > 0
+                        ? `${activeValidation.incompleteDays.length} día${activeValidation.incompleteDays.length === 1 ? '' : 's'} con plato pendiente`
+                        : `${activeValidation.failedCount} incumplimiento${activeValidation.failedCount === 1 ? '' : 's'}`}
                   </>
                 )}
               </span>
             </div>
+
+            {activeValidation.incompleteDays.length > 0 && (
+              <div
+                data-testid="validator-incomplete-days-alert"
+                role="alert"
+                className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950"
+              >
+                <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                  Menú incompleto — plato pendiente
+                </div>
+                <ul className="mt-1 space-y-0.5 text-[11.5px] text-amber-900">
+                  {activeValidation.incompleteDays.map((item) => {
+                    const dayObj = DAYS_OF_WEEK.find((d) => d.id === item.day);
+                    return (
+                      <li key={item.day}>
+                        <strong>{dayObj?.label ?? item.day}:</strong> falta{' '}
+                        {item.missingCourses.join(', ')}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
 
             {activeValidation.holidayCount > 0 && (
               <div

@@ -27,6 +27,7 @@ import {
 } from '../utils/storage';
 import {
   DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML,
+  isLegacyStandardTechnicalSheetHtml,
   sanitizeTemplateHtml,
 } from '../utils/technicalSheetTemplate';
 import { getConfiguredAdminEmail, normalizeEmail } from './authService';
@@ -368,7 +369,8 @@ export function normalizeGlobalConfig(
       : defaults.masterCatalog.rules;
   const rawTemplateHtml =
     typeof rawCatalog.defaultTechnicalSheetHtml === 'string' &&
-    rawCatalog.defaultTechnicalSheetHtml.trim().length > 20
+    rawCatalog.defaultTechnicalSheetHtml.trim().length > 20 &&
+    !isLegacyStandardTechnicalSheetHtml(rawCatalog.defaultTechnicalSheetHtml)
       ? sanitizeTemplateHtml(rawCatalog.defaultTechnicalSheetHtml)
       : DEFAULT_TECHNICAL_SHEET_TEMPLATE_HTML;
 

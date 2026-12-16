@@ -598,7 +598,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                     Accede a tu espacio {branding.platformName}
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    Introduce tu correo electrónico y contraseña para abrir tus colegios y menús.
+                    Introduce tu usuario o correo electrónico y contraseña para abrir tus colegios y menús.
                   </p>
                 </div>
 
@@ -607,21 +607,21 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                     htmlFor="login-email"
                     className="mb-1 block text-xs font-semibold text-slate-700"
                   >
-                    Correo electrónico
+                    Usuario o correo electrónico
                   </label>
                   <div className="relative">
-                    <Mail
+                    <User
                       className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
                       aria-hidden="true"
                     />
                     <input
                       id="login-email"
-                      type="email"
+                      type="text"
                       required
-                      autoComplete="email"
+                      autoComplete="username"
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
-                      placeholder="nombre@colegio.es"
+                      placeholder="Ej. CEIPTincer o usuario@centro.es"
                       className="w-full rounded-md border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
                     />
                   </div>
@@ -638,7 +638,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        setForgotEmail(loginEmail);
+                        setForgotEmail(loginEmail.includes('@') ? loginEmail : '');
                         setError(null);
                         setNotice(null);
                         setStep('forgot_email');

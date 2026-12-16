@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
-import { AuditLogView } from './components/AuditLogView';
 import { AuthScreen } from './components/AuthScreen';
 import { EmployeesView } from './components/EmployeesView';
 import { IngredientsView } from './components/IngredientsView';
@@ -19,9 +18,11 @@ import { OnboardingWelcomeCard } from './components/OnboardingWelcomeCard';
 import { PlannerView } from './components/PlannerView';
 import { ProcurementView } from './components/ProcurementView';
 import { RecipesView } from './components/RecipesView';
+import { ResourcesView } from './components/ResourcesView';
 import { RulesView } from './components/RulesView';
 import { SchoolsView } from './components/SchoolsView';
 import { Sidebar } from './components/Sidebar';
+import { DishDatabasePack } from './data/resourcesData';
 import { INITIAL_RULES } from './data/seedData';
 import {
   authService,
@@ -53,9 +54,13 @@ import {
 } from './services/globalConfigService';
 import {
   AppStateData,
+  ArchivedDeliveryNote,
   AuthUser,
   DayMenu,
   DayOfWeek,
+  DeliveryNoteData,
+  DeliveryNoteSyncOverride,
+  DeliveryNoteSyncResult,
   DinersByAge,
   Employee,
   EmployeeIncident,
@@ -64,7 +69,6 @@ import {
   GlobalFeatureFlags,
   HolidayEntry,
   Ingredient,
-  IngredientPriceUpdate,
   ManagedUserRecord,
   MasterCatalogConfig,
   ModuleId,
@@ -84,18 +88,30 @@ import {
   buildRecipeAuditPayload,
   createAuditEntry,
 } from './utils/audit';
+import { SchoolInitialMenuImportPayload } from './utils/schoolInitialMenuImport';
 import {
   CalendarWeekInfo,
   formatDateKey,
   getMondayOfWeek,
   getMonthSchoolWeeks,
 } from './utils/calendarDates';
-import { formatEuro } from './utils/calculations';
+import {
+  buildArchivedDeliveryNote,
+  filterDeliveryNotesBySchool,
+  loadDeliveryNotesArchive,
+  persistDeliveryNotesArchive,
+  syncDeliveryNoteItemsToIngredients,
+} from './utils/deliveryNotesArchive';
 import {
   ReviewableNormativeRule,
   formatRuleTargetSummary,
   mergeApprovedNormativeRules,
 } from './utils/normativeAnalysis';
+import { deleteRecipeFromAppState } from './utils/recipeDeletion';
+import {
+  DishPackImportResult,
+  importDishPackIntoCatalog,
+} from './utils/recipePackImport';
 import { generateViableWeekMenu } from './utils/ruleEngine';
 import {
   createDefaultSchoolCalendarConfig,
@@ -127,7 +143,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   ingredients: 'Ingredientes y proveedores',
   rules: 'Motor normativo',
   procurement: 'Pedidos y producción',
-  audit: 'Registro de cambios',
+  resources: 'Recursos y Enlaces',
   admin: 'Panel de Administración',
 };
 
@@ -159,10 +175,24 @@ export default function App() {
   const [employeesBySchool, setEmployeesBySchool] = useState<
     Record<string, Employee[]>
   >({});
+  const [deliveryNotesArchive, setDeliveryNotesArchive] = useState<
+    ArchivedDeliveryNote[]
+  >([]);
   const [loadingCloudData, setLoadingCloudData] = useState<boolean>(false);
   const [activeModule, setActiveModule] = useState<ModuleId>('planner');
   const [supportSession, setSupportSession] =
     useState<SupportSessionState | null>(null);
+
+  const deliveryNotesOwnerKey =
+    supportSession?.targetUserEmail ?? authUser?.email ?? null;
+
+  useEffect(() => {
+    if (!deliveryNotesOwnerKey) {
+      setDeliveryNotesArchive([]);
+      return;
+    }
+    setDeliveryNotesArchive(loadDeliveryNotesArchive(deliveryNotesOwnerKey));
+  }, [deliveryNotesOwnerKey]);
 
   // Sincronización inicial automática con el mes, año y semana actuales del dispositivo
   const [viewYear, setViewYear] = useState<number>(() => new Date().getFullYear());
@@ -797,20 +827,44 @@ export default function App() {
     city: string;
     logoDataUrl?: string;
     menuTemplate?: SchoolMenuTemplate;
+    initialMenuImport?: SchoolInitialMenuImportPayload | null;
     infantil: number;
     primaria1: number;
     primaria2: number;
     maxDailyBudget: number;
   }) => {
+    const mergeUniqueById = <T extends { id: string }>(base: T[], added: T[]): T[] => {
+      if (added.length === 0) return base;
+      const existingIds = new Set(base.map((item) => item.id));
+      const uniqueAdded = added.filter((item) => !existingIds.has(item.id));
+      return uniqueAdded.length > 0 ? [...base, ...uniqueAdded] : base;
+    };
+
+    const initialImport = data.initialMenuImport ?? null;
+
     updateState((prev) => {
       if (data.id) {
+        const targetSchool = prev.schools.find((s) => s.id === data.id);
+        const usesCustom = Boolean(targetSchool?.usesCustomCatalog);
+
+        const nextSharedIngredients =
+          initialImport && !usesCustom
+            ? mergeUniqueById(prev.sharedIngredients, initialImport.newIngredients)
+            : prev.sharedIngredients;
+        const nextSharedRecipes =
+          initialImport && !usesCustom
+            ? mergeUniqueById(prev.sharedRecipes, initialImport.newRecipes)
+            : prev.sharedRecipes;
+
         return {
           ...prev,
+          sharedIngredients: nextSharedIngredients,
+          sharedRecipes: nextSharedRecipes,
           schools: prev.schools.map((s) => {
             if (s.id !== data.id) return s;
 
             const prevTpl = s.menuTemplate;
-            const nextTpl = data.menuTemplate;
+            const nextTpl = data.menuTemplate ?? s.menuTemplate;
             const templateChanged =
               (prevTpl?.html ?? '') !== (nextTpl?.html ?? '') ||
               (prevTpl?.name ?? '') !== (nextTpl?.name ?? '') ||
@@ -846,6 +900,29 @@ export default function App() {
               nextAuditLogs = appendAuditLog(nextAuditLogs, templateEntry);
             }
 
+            if (initialImport) {
+              const importEntry = createAuditEntry({
+                author: prev.currentUser,
+                schoolId: s.id,
+                schoolName: data.name,
+                scope: 'planner',
+                action: 'create',
+                entityName: `Análisis inicial de menú · ${initialImport.fileName}`,
+                summary: `Importación automática desde «${initialImport.fileName}»: ${initialImport.plannedDaysCount} días planificados (${initialImport.dateRangeLabel}), ${initialImport.newRecipes.length} platos nuevos y ${initialImport.newIngredients.length} ingredientes creados.`,
+                details: [
+                  ...initialImport.newRecipes.map(
+                    (r) => `Receta: ${r.name} (${r.course} · ${r.mainGroup})`
+                  ),
+                  ...(initialImport.createdIngredientNames.length > 0
+                    ? [
+                        `Ingredientes nuevos (${initialImport.createdIngredientNames.length}): ${initialImport.createdIngredientNames.join(', ')}`,
+                      ]
+                    : []),
+                ],
+              });
+              nextAuditLogs = appendAuditLog(nextAuditLogs, importEntry);
+            }
+
             return {
               ...s,
               name: data.name,
@@ -859,6 +936,20 @@ export default function App() {
                 primaria2: data.primaria2,
               },
               maxDailyBudget: data.maxDailyBudget,
+              menusByDate: initialImport
+                ? { ...s.menusByDate, ...initialImport.menusByDate }
+                : s.menusByDate,
+              holidaysByDate: initialImport
+                ? { ...s.holidaysByDate, ...initialImport.holidaysByDate }
+                : s.holidaysByDate,
+              customIngredients:
+                initialImport && s.usesCustomCatalog && s.customIngredients
+                  ? mergeUniqueById(s.customIngredients, initialImport.newIngredients)
+                  : s.customIngredients,
+              customRecipes:
+                initialImport && s.usesCustomCatalog && s.customRecipes
+                  ? mergeUniqueById(s.customRecipes, initialImport.newRecipes)
+                  : s.customRecipes,
               rules: syncCostRuleBudget(s.rules, data.maxDailyBudget),
               auditLogs: nextAuditLogs,
             };
@@ -895,6 +986,29 @@ export default function App() {
           })
         );
       }
+      if (initialImport) {
+        initialLogs.unshift(
+          createAuditEntry({
+            author: prev.currentUser,
+            schoolId: newId,
+            schoolName: data.name,
+            scope: 'planner',
+            action: 'create',
+            entityName: `Análisis inicial de menú · ${initialImport.fileName}`,
+            summary: `Importación inicial desde «${initialImport.fileName}»: ${initialImport.plannedDaysCount} días planificados (${initialImport.dateRangeLabel}), ${initialImport.newRecipes.length} platos nuevos y ${initialImport.newIngredients.length} ingredientes creados.`,
+            details: [
+              ...initialImport.newRecipes.map(
+                (r) => `Receta: ${r.name} (${r.course} · ${r.mainGroup})`
+              ),
+              ...(initialImport.createdIngredientNames.length > 0
+                ? [
+                    `Ingredientes nuevos (${initialImport.createdIngredientNames.length}): ${initialImport.createdIngredientNames.join(', ')}`,
+                  ]
+                : []),
+            ],
+          })
+        );
+      }
 
       const newSchool: School = {
         id: newId,
@@ -910,8 +1024,8 @@ export default function App() {
         },
         maxDailyBudget: data.maxDailyBudget,
         usesCustomCatalog: false,
-        menusByDate: {},
-        holidaysByDate: {},
+        menusByDate: initialImport ? { ...initialImport.menusByDate } : {},
+        holidaysByDate: initialImport ? { ...initialImport.holidaysByDate } : {},
         calendarConfig: createDefaultSchoolCalendarConfig(),
         rules: syncCostRuleBudget(
           structuredClone(
@@ -928,6 +1042,12 @@ export default function App() {
       return {
         ...prev,
         activeSchoolId: newId,
+        sharedIngredients: initialImport
+          ? mergeUniqueById(prev.sharedIngredients, initialImport.newIngredients)
+          : prev.sharedIngredients,
+        sharedRecipes: initialImport
+          ? mergeUniqueById(prev.sharedRecipes, initialImport.newRecipes)
+          : prev.sharedRecipes,
         schools: [...prev.schools, newSchool],
       };
     });
@@ -1106,71 +1226,114 @@ export default function App() {
     });
   };
 
-  // Extrapolación a Costes desde Albarán Digitalizado (actualiza precios y registra en Audit Log)
-  const handleApplyDeliveryNotePriceUpdates = (params: {
-    supplierName: string;
-    documentNumber: string;
-    documentDate: string;
-    updates: IngredientPriceUpdate[];
-  }) => {
-    updateState((prev) => {
-      const currentSchool =
-        prev.schools.find((s) => s.id === prev.activeSchoolId) ?? prev.schools[0];
-      if (!currentSchool) return prev;
+  // Guardado independiente de albarán + sincronización automática de Ingredientes (creación y actualización)
+  const handleSaveDeliveryNoteAndSync = (params: {
+    note: DeliveryNoteData;
+    imageDataUrl?: string | null;
+    fileName?: string;
+    overrides?: DeliveryNoteSyncOverride[];
+  }): DeliveryNoteSyncResult | null => {
+    if (!activeSchool) return null;
 
-      const effectiveIngredients =
-        currentSchool.usesCustomCatalog && currentSchool.customIngredients
-          ? currentSchool.customIngredients
-          : prev.sharedIngredients;
+    const syncOutput = syncDeliveryNoteItemsToIngredients({
+      items: params.note.items,
+      supplierName: params.note.supplierName,
+      existingIngredients: activeIngredients,
+      overrides: params.overrides,
+    });
 
-      const updateMap = new Map(
-        params.updates.map((u) => [u.ingredientId, u])
-      );
-      const details: string[] = [];
+    const archivedNote = buildArchivedDeliveryNote({
+      schoolId: activeSchool.id,
+      schoolName: activeSchool.name,
+      note: params.note,
+      imageDataUrl: params.imageDataUrl,
+      fileName: params.fileName,
+      createdIngredientsCount: syncOutput.createdIngredients.length,
+      updatedIngredientsCount: syncOutput.updatedIngredients.length,
+    });
 
-      const nextIngredients = effectiveIngredients.map((ing) => {
-        const upd = updateMap.get(ing.id);
-        if (!upd) return ing;
-        details.push(
-          `${ing.name}: ${formatEuro(ing.pricePerUnit)}/${ing.unit} → ${formatEuro(upd.newPricePerUnit)}/${ing.unit} (Albarán: ${upd.deliveryProductName})`
-        );
+    setDeliveryNotesArchive((prev) => {
+      const next = [archivedNote, ...prev];
+      return persistDeliveryNotesArchive(next, deliveryNotesOwnerKey);
+    });
+
+    if (
+      syncOutput.createdIngredients.length > 0 ||
+      syncOutput.updatedIngredients.length > 0
+    ) {
+      updateState((prev) => {
+        const currentSchool =
+          prev.schools.find((s) => s.id === prev.activeSchoolId) ?? prev.schools[0];
+        if (!currentSchool) return prev;
+
+        const currentEffective =
+          currentSchool.usesCustomCatalog && currentSchool.customIngredients
+            ? currentSchool.customIngredients
+            : prev.sharedIngredients;
+
+        const synced = syncDeliveryNoteItemsToIngredients({
+          items: params.note.items,
+          supplierName: params.note.supplierName,
+          existingIngredients: currentEffective,
+          overrides: params.overrides,
+        });
+
+        const summaryParts: string[] = [];
+        if (synced.createdIngredients.length > 0) {
+          summaryParts.push(
+            `${synced.createdIngredients.length} nuevo${synced.createdIngredients.length === 1 ? '' : 's'}`
+          );
+        }
+        if (synced.updatedIngredients.length > 0) {
+          summaryParts.push(
+            `${synced.updatedIngredients.length} actualizado${synced.updatedIngredients.length === 1 ? '' : 's'}`
+          );
+        }
+
+        const entry = createAuditEntry({
+          author: prev.currentUser,
+          schoolId: currentSchool.id,
+          schoolName: currentSchool.name,
+          scope: 'ingredients',
+          action: 'update',
+          entityName: `Albarán ${archivedNote.documentNumber} · ${archivedNote.supplierName}`,
+          summary: `Sincronización automática desde albarán (${archivedNote.documentDate}): ${summaryParts.join(' y ')}.`,
+          details: synced.auditDetails,
+        });
+
         return {
-          ...ing,
-          pricePerUnit: upd.newPricePerUnit,
-          isEstimatedPrice: false,
+          ...prev,
+          sharedIngredients: currentSchool.usesCustomCatalog
+            ? prev.sharedIngredients
+            : synced.nextIngredients,
+          schools: prev.schools.map((s) =>
+            s.id === currentSchool.id
+              ? {
+                  ...s,
+                  customIngredients: s.usesCustomCatalog
+                    ? synced.nextIngredients
+                    : s.customIngredients,
+                  auditLogs: appendAuditLog(s.auditLogs, entry),
+                }
+              : s
+          ),
         };
       });
+    }
 
-      if (details.length === 0) return prev;
+    return {
+      createdCount: syncOutput.createdIngredients.length,
+      updatedCount: syncOutput.updatedIngredients.length,
+      createdNames: syncOutput.createdIngredients.map((i) => i.name),
+      updatedNames: syncOutput.updatedIngredients.map((i) => i.name),
+      archivedNote,
+    };
+  };
 
-      const entry = createAuditEntry({
-        author: prev.currentUser,
-        schoolId: currentSchool.id,
-        schoolName: currentSchool.name,
-        scope: 'ingredients',
-        action: 'update',
-        entityName: `Albarán ${params.documentNumber} · ${params.supplierName}`,
-        summary: `Actualización de precios en ${details.length} ingrediente${details.length === 1 ? '' : 's'} desde albarán digitalizado (${params.documentDate}).`,
-        details,
-      });
-
-      return {
-        ...prev,
-        sharedIngredients: currentSchool.usesCustomCatalog
-          ? prev.sharedIngredients
-          : nextIngredients,
-        schools: prev.schools.map((s) =>
-          s.id === currentSchool.id
-            ? {
-                ...s,
-                customIngredients: s.usesCustomCatalog
-                  ? nextIngredients
-                  : s.customIngredients,
-                auditLogs: appendAuditLog(s.auditLogs, entry),
-              }
-            : s
-        ),
-      };
+  const handleDeleteArchivedDeliveryNote = (noteId: string) => {
+    setDeliveryNotesArchive((prev) => {
+      const next = prev.filter((entry) => entry.id !== noteId);
+      return persistDeliveryNotesArchive(next, deliveryNotesOwnerKey);
     });
   };
 
@@ -1228,45 +1391,7 @@ export default function App() {
   };
 
   const handleDeleteRecipe = (id: string) => {
-    updateState((prev) => {
-      const currentSchool =
-        prev.schools.find((s) => s.id === prev.activeSchoolId) ?? prev.schools[0];
-      const usesCustom = Boolean(currentSchool?.usesCustomCatalog);
-      const effectiveRecipes =
-        usesCustom && currentSchool?.customRecipes
-          ? currentSchool.customRecipes
-          : prev.sharedRecipes;
-
-      const target = effectiveRecipes.find((r) => r.id === id);
-      if (!target) return prev;
-      const nextRecipes = effectiveRecipes.filter((r) => r.id !== id);
-
-      const nextSchools = currentSchool
-        ? prev.schools.map((s) => {
-            if (s.id !== currentSchool.id) return s;
-            const entry = createAuditEntry({
-              author: prev.currentUser,
-              schoolId: currentSchool.id,
-              schoolName: currentSchool.name,
-              scope: 'recipes',
-              action: 'delete',
-              entityName: target.name,
-              summary: `Ficha técnica eliminada (${target.course} · ${target.mainGroup})`,
-            });
-            return {
-              ...s,
-              customRecipes: s.usesCustomCatalog ? nextRecipes : s.customRecipes,
-              auditLogs: appendAuditLog(s.auditLogs, entry),
-            };
-          })
-        : prev.schools;
-
-      return {
-        ...prev,
-        sharedRecipes: usesCustom ? prev.sharedRecipes : nextRecipes,
-        schools: nextSchools,
-      };
-    });
+    updateState((prev) => deleteRecipeFromAppState(prev, id).nextState);
   };
 
   // Importación masiva de fichas técnicas con IA (+ creación de nuevos ingredientes con precio estimado + Audit Log)
@@ -1342,16 +1467,19 @@ export default function App() {
     template: TechnicalSheetTemplate | undefined
   ) => {
     updateActiveSchool((school, prev) => {
+      const usingImported = Boolean(template && !template.useStandard);
       const entry = createAuditEntry({
         author: prev.currentUser,
         schoolId: school.id,
         schoolName: school.name,
         scope: 'recipes',
         action: 'update',
-        entityName: template ? template.name : 'Plantilla estándar CEPlus',
-        summary: template
-          ? `Plantilla personalizada de ficha técnica guardada para ${school.name}${template.sourceFileName ? ` (modelo: ${template.sourceFileName})` : ''}.`
-          : `Plantilla de ficha técnica restaurada al formato estándar de CEPlus para ${school.name}.`,
+        entityName: usingImported
+          ? template!.name
+          : 'Plantilla estándar de CEPlus',
+        summary: usingImported
+          ? `Modelo oficial de ficha técnica activado para ${school.name}${template?.sourceFileName ? ` (${template.sourceFileName})` : ''}.`
+          : `Plantilla estándar de CEPlus activada para las fichas técnicas de ${school.name}.`,
       });
 
       return {
@@ -1807,9 +1935,64 @@ export default function App() {
     updateActiveSchool((school) => ({ ...school, diners }));
   };
 
-  const handleClearAuditLogs = () => {
-    if (isForeignSupportSession(authUser, supportSession)) return;
-    updateActiveSchool((school) => ({ ...school, auditLogs: [] }));
+  const handleImportDishPack = (
+    pack: DishDatabasePack
+  ): DishPackImportResult | null => {
+    if (!activeSchool) return null;
+
+    const previewResult = importDishPackIntoCatalog({
+      pack,
+      existingRecipes: activeRecipes,
+      existingIngredients: activeIngredients,
+    });
+
+    if (
+      previewResult.addedRecipes.length > 0 ||
+      previewResult.createdIngredients.length > 0
+    ) {
+      updateState((prev) => {
+        const currentSchool =
+          prev.schools.find((s) => s.id === prev.activeSchoolId) ?? prev.schools[0];
+        if (!currentSchool) return prev;
+
+        const usesCustom = Boolean(currentSchool.usesCustomCatalog);
+        const currentRecipes =
+          usesCustom && currentSchool.customRecipes
+            ? currentSchool.customRecipes
+            : prev.sharedRecipes;
+        const currentIngredients =
+          usesCustom && currentSchool.customIngredients
+            ? currentSchool.customIngredients
+            : prev.sharedIngredients;
+
+        const applied = importDishPackIntoCatalog({
+          pack,
+          existingRecipes: currentRecipes,
+          existingIngredients: currentIngredients,
+        });
+
+        return {
+          ...prev,
+          sharedRecipes: usesCustom ? prev.sharedRecipes : applied.nextRecipes,
+          sharedIngredients: usesCustom
+            ? prev.sharedIngredients
+            : applied.nextIngredients,
+          schools: prev.schools.map((s) =>
+            s.id === currentSchool.id
+              ? {
+                  ...s,
+                  customRecipes: usesCustom ? applied.nextRecipes : s.customRecipes,
+                  customIngredients: usesCustom
+                    ? applied.nextIngredients
+                    : s.customIngredients,
+                }
+              : s
+          ),
+        };
+      });
+    }
+
+    return previewResult;
   };
 
   const handleQuickConfigureSchool = () => {
@@ -2255,12 +2438,6 @@ export default function App() {
         : INITIAL_RULES
       ).filter((r) => r.enabled).length;
 
-  const visibleAuditLogs = activeSchool
-    ? isForeignSupportMode
-      ? activeSchool.auditLogs.filter((entry) => entry.scope !== 'employees')
-      : activeSchool.auditLogs
-    : [];
-
   const globalSchoolsCount = globalConfig.users.reduce(
     (sum, u) => sum + Math.max(u.schools?.length ?? 0, 1),
     0
@@ -2325,7 +2502,6 @@ export default function App() {
           ingredients: activeIngredients.length,
           recipes: activeRecipes.length,
           activeRules: activeRulesCount,
-          auditLogs: visibleAuditLogs.length,
           managedUsers: globalConfig.users.length,
         }}
       />
@@ -2621,20 +2797,24 @@ export default function App() {
                 onChangeMonth={handleChangeMonth}
                 onSelectMondayKey={setSelectedMondayKey}
                 onUpdateDiners={handleUpdateDiners}
-                onApplyDeliveryNotePriceUpdates={
-                  handleApplyDeliveryNotePriceUpdates
-                }
+                archivedDeliveryNotes={filterDeliveryNotesBySchool(
+                  deliveryNotesArchive,
+                  activeSchool.id
+                )}
+                onSaveDeliveryNote={handleSaveDeliveryNoteAndSync}
+                onDeleteArchivedDeliveryNote={handleDeleteArchivedDeliveryNote}
               />
             ) : (
               onboardingElement
             ))}
 
-          {activeModule === 'audit' &&
+          {activeModule === 'resources' &&
             (activeSchool ? (
-              <AuditLogView
+              <ResourcesView
                 schoolName={activeSchool.name}
-                logs={visibleAuditLogs}
-                onClearLogs={handleClearAuditLogs}
+                recipes={activeRecipes}
+                onImportDishPack={handleImportDishPack}
+                onGoToRecipes={() => handleSelectModuleSafe('recipes')}
               />
             ) : (
               onboardingElement
