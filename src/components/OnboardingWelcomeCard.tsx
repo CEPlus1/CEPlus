@@ -1,9 +1,9 @@
 import {
   ArrowRight,
+  BookOpen,
   Building2,
   Database,
   FileUp,
-  Sparkles,
 } from 'lucide-react';
 import { AuthUser } from '../types';
 
@@ -103,14 +103,14 @@ export function OnboardingWelcomeCard({
           <div>
             <div className="flex items-center justify-between">
               <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-[#0F2942] group-hover:border-emerald-700/40 group-hover:text-emerald-900">
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <BookOpen className="h-4 w-4" aria-hidden="true" />
               </span>
               <span className="font-mono text-xs font-semibold text-slate-400">
                 02
               </span>
             </div>
             <h3 className="mt-4 font-display text-base font-bold text-slate-900">
-              2. Importar lista de platos con IA
+              2. Importar lista de platos
             </h3>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
               {allowBulkRecipeImport
@@ -119,7 +119,7 @@ export function OnboardingWelcomeCard({
             </p>
           </div>
           <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 group-hover:translate-x-0.5 transition-transform">
-            {allowBulkRecipeImport ? 'Abrir importador inteligente' : 'No disponible'}
+            {allowBulkRecipeImport ? 'Abrir importador de platos' : 'No disponible'}
             {allowBulkRecipeImport && (
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             )}

@@ -954,15 +954,22 @@ export function RecipesView({
       {allowBulkRecipeImport && isBulkImportOpen && (
         <BulkRecipeImportModal
           existingIngredients={ingredients}
+          existingRecipes={recipes}
           onClose={() => setIsBulkImportOpen(false)}
           onCommitImport={(params) => {
             onBulkImportRecipes(params);
+            const hasEstimated = params.newIngredients.some(
+              (ing) => ing.isEstimatedPrice
+            );
             const extraIngText =
               params.newIngredients.length > 0
-                ? ` y ${params.newIngredients.length} ingrediente${params.newIngredients.length === 1 ? '' : 's'} nuevo${params.newIngredients.length === 1 ? '' : 's'} con «Precio estimado»`
+                ? ` y ${params.newIngredients.length} ingrediente${params.newIngredients.length === 1 ? '' : 's'} nuevo${params.newIngredients.length === 1 ? '' : 's'}${hasEstimated ? ' con «Precio estimado»' : ' con su tipo de producto'}`
                 : '';
+            const sourcePrefix = params.sourceLabel
+              ? `Se han importado desde «${params.sourceLabel}»`
+              : 'Se han guardado';
             setFeedbackBanner(
-              `Se han guardado ${params.newRecipes.length} ficha${params.newRecipes.length === 1 ? '' : 's'} técnica${params.newRecipes.length === 1 ? '' : 's'}${extraIngText} en el recetario y registrado el cambio en el Audit Log.`
+              `${sourcePrefix} ${params.newRecipes.length} ficha${params.newRecipes.length === 1 ? '' : 's'} técnica${params.newRecipes.length === 1 ? '' : 's'}${extraIngText} en el recetario.`
             );
           }}
         />

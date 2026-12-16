@@ -3,7 +3,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   FileUp,
+  Library,
   ListPlus,
   Loader2,
   RefreshCw,
@@ -11,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import { DISH_DATABASE_PACKS, DishDatabasePack } from '../data/resourcesData';
 import {
   ALLERGENS,
   CourseType,
@@ -37,15 +40,21 @@ import {
   GeminiServiceError,
   generateRecipeSheet,
 } from '../services/geminiService';
+import {
+  getPackImportStatus,
+  importDishPackIntoCatalog,
+} from '../utils/recipePackImport';
 
 interface BulkRecipeImportModalProps {
   existingIngredients: Ingredient[];
+  existingRecipes?: Recipe[];
   onClose: () => void;
   onCommitImport: (params: {
     newIngredients: Ingredient[];
     newRecipes: Recipe[];
     createdIngredientNames: string[];
     matchedIngredientCount: number;
+    sourceLabel?: string;
   }) => void;
 }
 
@@ -59,6 +68,7 @@ type ModalStep = 'input' | 'processing' | 'review';
 
 export function BulkRecipeImportModal({
   existingIngredients,
+  existingRecipes = [],
   onClose,
   onCommitImport,
 }: BulkRecipeImportModalProps) {
@@ -66,6 +76,7 @@ export function BulkRecipeImportModal({
   const [rawInput, setRawInput] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [showResourcePacks, setShowResourcePacks] = useState(false);
 
   const [queueDishes, setQueueDishes] = useState<string[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
@@ -320,6 +331,40 @@ export function BulkRecipeImportModal({
     onClose();
   };
 
+  const handleImportResourcePack = (pack: DishDatabasePack) => {
+    setInputError(null);
+    const result = importDishPackIntoCatalog({
+      pack,
+      existingRecipes,
+      existingIngredients,
+    });
+
+    if (result.addedRecipes.length === 0) {
+      setInputError(
+        `Todos los platos de «${pack.title}» ya están incluidos en tu recetario.`
+      );
+      return;
+    }
+
+    const totalLines = result.addedRecipes.reduce(
+      (sum, rec) => sum + rec.ingredients.length,
+      0
+    );
+    const matchedIngredientCount = Math.max(
+      0,
+      totalLines - result.createdIngredients.length
+    );
+
+    onCommitImport({
+      newIngredients: result.createdIngredients,
+      newRecipes: result.addedRecipes,
+      createdIngredientNames: result.createdIngredients.map((i) => i.name),
+      matchedIngredientCount,
+      sourceLabel: pack.title,
+    });
+    onClose();
+  };
+
   const progressPercent =
     queueDishes.length > 0
       ? Math.min(100, Math.round((drafts.length / queueDishes.length) * 100))
@@ -386,6 +431,28 @@ export function BulkRecipeImportModal({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    data-testid="toggle-resource-packs-btn"
+                    aria-expanded={showResourcePacks}
+                    onClick={() => {
+                      setShowResourcePacks((prev) => !prev);
+                      setInputError(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      showResourcePacks
+                        ? 'border-emerald-800 bg-emerald-900 text-white'
+                        : 'border-emerald-700/40 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                    }`}
+                  >
+                    <Library className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Bases de datos de platos (Recursos)
+                    {showResourcePacks ? (
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setRawInput(SAMPLE_DISHES_TEXT);
                       setInputError(null);
@@ -406,6 +473,88 @@ export function BulkRecipeImportModal({
                   </label>
                 </div>
               </div>
+
+              {showResourcePacks && (
+                <div
+                  data-testid="modal-resource-packs-panel"
+                  className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900">
+                        Bases de datos disponibles en Recursos y Enlaces
+                      </h3>
+                      <p className="text-[11px] text-slate-600">
+                        Incorpora colecciones completas con un solo clic: gramaje unificado, coste medio, alérgenos, pasos, notas APPCC e ingredientes clasificados por tipo de producto.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {DISH_DATABASE_PACKS.map((pack) => {
+                      const status = getPackImportStatus(pack, existingRecipes);
+                      const fullyImported = status.pendingCount === 0;
+
+                      return (
+                        <div
+                          key={pack.id}
+                          data-testid={`modal-resource-pack-${pack.id}`}
+                          className="flex flex-col justify-between gap-2.5 rounded-md border border-slate-200 bg-white p-3.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-900">
+                                {pack.title}
+                              </span>
+                              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                                {pack.dishes.length} platos
+                              </span>
+                              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                                {pack.category}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                              {pack.subtitle}
+                            </p>
+                            <p className="mt-1.5 text-[11px] text-slate-500 line-clamp-2">
+                              {pack.dishes.map((d) => d.name).join(' · ')}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                            <span className="text-[11px] text-slate-500">
+                              {fullyImported
+                                ? 'Colección completa en tu recetario'
+                                : status.alreadyPresentCount > 0
+                                  ? `${status.pendingCount} nuevos · ${status.alreadyPresentCount} ya existen`
+                                  : `${status.totalDishes} platos listos`}
+                            </span>
+                            {fullyImported ? (
+                              <span
+                                data-testid={`modal-pack-imported-${pack.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                                Ya en tu recetario
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`modal-import-pack-btn-${pack.id}`}
+                                onClick={() => handleImportResourcePack(pack)}
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-900 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-800 whitespace-nowrap"
+                              >
+                                <Download className="h-3 w-3" aria-hidden="true" />
+                                Importar en 1 clic
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <textarea
                 id="bulk-dish-textarea"
