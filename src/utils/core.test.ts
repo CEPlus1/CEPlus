@@ -160,8 +160,11 @@ import {
 } from './employeeUtils';
 import {
   SupabaseUserDataClientLike,
+  buildUserDataUpsertPayload,
   createDebouncedCloudSaver,
   loadCloudUserAppState,
+  resolveUserDataEmail,
+  resolveUserDataSchoolNames,
   saveCloudUserAppState,
   setSupabaseDbClientForTests,
 } from '../services/cloudStorageService';
@@ -4607,6 +4610,121 @@ test('flexible username/email login normalizes usernames to @ceplus.app for Supa
     setLocalAuthStorageForTests(null);
   }
 });
+
+test('cloudStorageService sends user_id, data, updated_at, usuario_email, and nombre_centro to public.user_data while preserving user_id isolation', async () => {
+  const mem = createMemoryStorage();
+  const capturedUpserts: Array<{
+    values: Record<string, unknown>;
+    options?: { onConflict?: string };
+  }> = [];
+
+  const mockDb: SupabaseUserDataClientLike = {
+    from(table) {
+      assert.equal(table, 'user_data');
+      return {
+        select(cols) {
+          assert.equal(cols, 'data');
+          return {
+            eq() {
+              return {
+                async single() {
+                  return {
+                    data: null,
+                    error: { code: 'PGRST116', message: '0 rows' },
+                  };
+                },
+              };
+            },
+          };
+        },
+        async upsert(values, options) {
+          capturedUpserts.push({
+            values: values as unknown as Record<string, unknown>,
+            options,
+          });
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  setSupabaseDbClientForTests(mockDb);
+  try {
+    const tincerUser = {
+      id: 'uuid-tincer-001',
+      fullName: 'CEIP Tincer',
+      email: 'ceiptincer@ceplus.app',
+      role: 'user' as const,
+      verified: true,
+      createdAt: new Date().toISOString(),
+      initialSchoolName: 'CEIP Tincer',
+    };
+
+    // 1. Inicialización en la nube cuando no existe fila previa -> envía las 5 columnas
+    const loaded = await loadCloudUserAppState(tincerUser, mem);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(capturedUpserts.length, 1);
+    const firstRow = capturedUpserts[0];
+    assert.equal(firstRow.options?.onConflict, 'user_id');
+    assert.equal(firstRow.values.user_id, 'uuid-tincer-001');
+    assert.equal(firstRow.values.usuario_email, 'ceiptincer@ceplus.app');
+    assert.equal(firstRow.values.nombre_centro, 'CEIP Tincer');
+    assert.ok(
+      typeof firstRow.values.updated_at === 'string' &&
+        !Number.isNaN(Date.parse(firstRow.values.updated_at))
+    );
+    assert.ok(firstRow.values.data && typeof firstRow.values.data === 'object');
+
+    // 2. Varios colegios -> coloca el centro activo primero y separa los demás por coma
+    const multiSchoolState = {
+      ...loaded.state,
+      activeSchoolId: 'school-2',
+      schools: [
+        { ...loaded.state.schools[0], id: 'school-1', name: 'CEIP Tincer' },
+        { ...loaded.state.schools[0], id: 'school-2', name: 'CEIP La Laguna' },
+      ],
+    };
+    assert.equal(
+      resolveUserDataSchoolNames(multiSchoolState),
+      'CEIP La Laguna, CEIP Tincer'
+    );
+    assert.equal(
+      resolveUserDataEmail(multiSchoolState),
+      'ceiptincer@ceplus.app'
+    );
+
+    const debouncer = createDebouncedCloudSaver(
+      25,
+      (uid, st, meta) => saveCloudUserAppState(uid, st, mem, meta),
+      mem
+    );
+    debouncer.schedule(tincerUser.id, multiSchoolState, {
+      userEmail: tincerUser.email,
+    });
+    await debouncer.flush();
+
+    assert.equal(capturedUpserts.length, 2);
+    assert.equal(capturedUpserts[1].values.user_id, 'uuid-tincer-001');
+    assert.equal(capturedUpserts[1].values.usuario_email, 'ceiptincer@ceplus.app');
+    assert.equal(
+      capturedUpserts[1].values.nombre_centro,
+      'CEIP La Laguna, CEIP Tincer'
+    );
+
+    // 3. Payload builder puro nunca incluye empleados (RGPD) y normaliza email
+    const payload = buildUserDataUpsertPayload({
+      userId: 'uuid-tincer-001',
+      state: multiSchoolState,
+      metadata: { userEmail: '  CEIPTincer@CEPLUS.APP ' },
+    });
+    assert.equal(payload.usuario_email, 'ceiptincer@ceplus.app');
+    assert.equal(payload.nombre_centro, 'CEIP La Laguna, CEIP Tincer');
+    assert.equal(JSON.stringify(payload.data).includes('"employees"'), false);
+  } finally {
+    setSupabaseDbClientForTests(null);
+  }
+});
+
 
 
 

@@ -392,7 +392,16 @@ export default function App() {
     const stateToPersist = isForeignSupport
       ? mergeStateWithStoredOwnerEmployees(effectiveOwnerId, state)
       : state;
-    cloudSaverRef.current.schedule(effectiveOwnerId, stateToPersist);
+    const effectiveOwnerEmail = supportSession?.targetUserEmail ?? authUser.email;
+    const activeSchoolForSync =
+      state.schools.find((s) => s.id === state.activeSchoolId) ??
+      state.schools[0];
+    cloudSaverRef.current.schedule(effectiveOwnerId, stateToPersist, {
+      userEmail: effectiveOwnerEmail,
+      fallbackSchoolName:
+        activeSchoolForSync?.name ??
+        (isForeignSupport ? undefined : authUser.initialSchoolName),
+    });
 
     // Mantener actualizado el resumen de centros del usuario en el directorio global
     const nextSchools = extractSchoolSummaries(state);

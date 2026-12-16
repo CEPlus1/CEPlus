@@ -7,7 +7,7 @@ import {
   normalizeIsolatedUserState,
   saveUserAppState,
 } from '../utils/storage';
-import { isSeedAdminUser } from './authService';
+import { isSeedAdminUser, normalizeEmail } from './authService';
 import { extractAndMigrateLegacyEmployees } from './employeesService';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { stripEmployeesFromPersistedAppState } from '../utils/rgpdPrivacy';
@@ -20,7 +20,8 @@ import { stripEmployeesFromPersistedAppState } from '../utils/rgpdPrivacy';
  * - En modo local (sin Supabase configurado): lee y guarda directamente en localStorage.
  *   La cuenta base precargada (`pablorenzogil@gmail.com`) arranca automáticamente con
  *   los datos de ejemplo (colegio, recetario, ingredientes, calendario y empleados).
- * - En modo Supabase activo: carga `data` desde `user_data` y sincroniza mediante upsert.
+ * - En modo Supabase activo: carga `data` desde `user_data` y sincroniza mediante upsert
+ *   enviando `user_id`, `data`, `updated_at`, `usuario_email` y `nombre_centro`.
  */
 
 export const CLOUD_SYNC_DEBOUNCE_MS = 1000;
@@ -29,6 +30,22 @@ const USER_DATA_TABLE = 'user_data';
 export interface SupabaseUserDataRow {
   user_id?: string;
   data: unknown;
+  updated_at?: string;
+  usuario_email?: string;
+  nombre_centro?: string;
+}
+
+export interface SupabaseUserDataUpsertRow {
+  user_id: string;
+  data: AppStateData;
+  updated_at: string;
+  usuario_email: string;
+  nombre_centro: string;
+}
+
+export interface CloudSyncMetadata {
+  userEmail?: string | null;
+  fallbackSchoolName?: string | null;
 }
 
 /** Interfaz mínima de Supabase DB para permitir pruebas unitarias deterministas. */
@@ -46,7 +63,9 @@ export interface SupabaseUserDataClientLike {
       };
     };
     upsert: (
-      values: { user_id: string; data: AppStateData },
+      values:
+        | SupabaseUserDataUpsertRow
+        | { user_id: string; data: AppStateData; updated_at?: string },
       options?: { onConflict?: string }
     ) => Promise<{
       error: { code?: string; message: string } | null;
@@ -69,6 +88,88 @@ export function setSupabaseDbClientForTests(
   client: SupabaseUserDataClientLike | null
 ): void {
   dbClientOverride = client;
+}
+
+/**
+ * Extrae el correo normalizado del usuario para la columna `usuario_email`.
+ * Prioriza el correo explícito de sesión y, si no se facilita, extrae el email de `state.currentUser`.
+ */
+export function resolveUserDataEmail(
+  state: Pick<AppStateData, 'currentUser'>,
+  explicitEmail?: string | null
+): string {
+  const direct = normalizeEmail(explicitEmail ?? '');
+  if (direct) return direct;
+
+  const rawLabel = String(state.currentUser ?? '').trim();
+  if (!rawLabel) return '';
+
+  const match = rawLabel.match(/([^\s()<>]+@[^\s()<>]+)/);
+  return match ? normalizeEmail(match[1]) : '';
+}
+
+/**
+ * Construye la etiqueta de centro(s) para la columna `nombre_centro` de `public.user_data`:
+ * - Si el usuario tiene un colegio activo, aparece en primer lugar.
+ * - Si tiene varios colegios, los une separados por coma sin duplicados.
+ * - Si aún no tiene centros creados, usa `fallbackSchoolName` si existe o cadena vacía.
+ */
+export function resolveUserDataSchoolNames(
+  state: Pick<AppStateData, 'schools' | 'activeSchoolId'>,
+  fallbackSchoolName?: string | null
+): string {
+  const schools = Array.isArray(state.schools) ? state.schools : [];
+  const activeSchool = schools.find((s) => s.id === state.activeSchoolId);
+
+  const orderedNames: string[] = [];
+  const seen = new Set<string>();
+
+  const pushName = (raw: string | undefined | null) => {
+    const clean = String(raw ?? '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    orderedNames.push(clean);
+  };
+
+  if (activeSchool) {
+    pushName(activeSchool.name);
+  }
+  for (const school of schools) {
+    pushName(school.name);
+  }
+
+  if (orderedNames.length > 0) {
+    return orderedNames.join(', ');
+  }
+
+  return String(fallbackSchoolName ?? '').trim();
+}
+
+/**
+ * Construye el payload completo y sanitizado para el `upsert` en `public.user_data`.
+ */
+export function buildUserDataUpsertPayload(params: {
+  userId: string;
+  state: AppStateData;
+  metadata?: CloudSyncMetadata;
+  updatedAt?: string;
+}): SupabaseUserDataUpsertRow {
+  const sanitizedState = stripEmployeesFromPersistedAppState(params.state);
+  return {
+    user_id: params.userId,
+    data: sanitizedState,
+    updated_at: params.updatedAt ?? new Date().toISOString(),
+    usuario_email: resolveUserDataEmail(
+      sanitizedState,
+      params.metadata?.userEmail
+    ),
+    nombre_centro: resolveUserDataSchoolNames(
+      sanitizedState,
+      params.metadata?.fallbackSchoolName
+    ),
+  };
 }
 
 export interface CloudLoadResult {
@@ -130,7 +231,10 @@ export async function loadCloudUserAppState(
       if (isNotFound) {
         const localInit = loadOrInitializeLocalState(user, storageOverride);
         // Crear la fila inicial en la nube de forma segura (no bloqueante)
-        void saveCloudUserAppState(user.id, localInit.state, storageOverride);
+        void saveCloudUserAppState(user.id, localInit.state, storageOverride, {
+          userEmail: user.email,
+          fallbackSchoolName: user.initialSchoolName,
+        });
 
         return {
           state: localInit.state,
@@ -177,15 +281,20 @@ export async function loadCloudUserAppState(
 export async function saveCloudUserAppState(
   userId: string,
   state: AppStateData,
-  storageOverride?: Pick<Storage, 'setItem'>
+  storageOverride?: Pick<Storage, 'setItem'>,
+  metadata?: CloudSyncMetadata
 ): Promise<{ ok: boolean; error?: string }> {
   if (!userId) return { ok: false, error: 'Usuario no autenticado.' };
 
   // RGPD: eliminar siempre el bloque de Empleados antes de persistir el JSON general de colegios
-  const sanitizedState = stripEmployeesFromPersistedAppState(state);
+  const payload = buildUserDataUpsertPayload({
+    userId,
+    state,
+    metadata,
+  });
 
   // Caché rápida local siempre sincronizada al instante (sin empleados)
-  saveUserAppState(userId, sanitizedState, storageOverride);
+  saveUserAppState(userId, payload.data, storageOverride);
 
   if (!shouldUseRemoteSupabaseDb()) {
     return { ok: true };
@@ -194,15 +303,36 @@ export async function saveCloudUserAppState(
   try {
     const { error } = await getDbClient()
       .from(USER_DATA_TABLE)
-      .upsert(
-        {
-          user_id: userId,
-          data: sanitizedState,
-        },
-        { onConflict: 'user_id' }
-      );
+      .upsert(payload, { onConflict: 'user_id' });
 
     if (error) {
+      // Compatibilidad retroactiva: si un entorno Supabase aún no tuviera las columnas
+      // opcionales (usuario_email / nombre_centro / updated_at), reintentar con payload base.
+      const msgLower = String(error.message ?? '').toLowerCase();
+      const isMissingColumnError =
+        error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        (msgLower.includes('column') &&
+          (msgLower.includes('usuario_email') ||
+            msgLower.includes('nombre_centro') ||
+            msgLower.includes('updated_at')));
+
+      if (isMissingColumnError) {
+        const retryRes = await getDbClient()
+          .from(USER_DATA_TABLE)
+          .upsert(
+            {
+              user_id: payload.user_id,
+              data: payload.data,
+            },
+            { onConflict: 'user_id' }
+          );
+        if (retryRes.error) {
+          return { ok: false, error: retryRes.error.message };
+        }
+        return { ok: true };
+      }
+
       return { ok: false, error: error.message };
     }
     return { ok: true };
@@ -215,7 +345,11 @@ export async function saveCloudUserAppState(
 }
 
 export interface DebouncedCloudSaver {
-  schedule: (userId: string, state: AppStateData) => void;
+  schedule: (
+    userId: string,
+    state: AppStateData,
+    metadata?: CloudSyncMetadata
+  ) => void;
   flush: () => Promise<void>;
   cancel: () => void;
 }
@@ -227,11 +361,20 @@ export interface DebouncedCloudSaver {
  */
 export function createDebouncedCloudSaver(
   delayMs: number = CLOUD_SYNC_DEBOUNCE_MS,
-  saver: (userId: string, state: AppStateData) => Promise<{ ok: boolean; error?: string }> = saveCloudUserAppState,
+  saver: (
+    userId: string,
+    state: AppStateData,
+    metadata?: CloudSyncMetadata
+  ) => Promise<{ ok: boolean; error?: string }> = (uid, st, meta) =>
+    saveCloudUserAppState(uid, st, undefined, meta),
   storageOverride?: Pick<Storage, 'setItem'>
 ): DebouncedCloudSaver {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let pending: { userId: string; state: AppStateData } | null = null;
+  let pending: {
+    userId: string;
+    state: AppStateData;
+    metadata?: CloudSyncMetadata;
+  } | null = null;
 
   const executePending = async () => {
     if (!pending) return;
@@ -241,16 +384,16 @@ export function createDebouncedCloudSaver(
       clearTimeout(timer);
       timer = null;
     }
-    await saver(job.userId, job.state);
+    await saver(job.userId, job.state, job.metadata);
   };
 
   return {
-    schedule(userId: string, state: AppStateData) {
+    schedule(userId: string, state: AppStateData, metadata?: CloudSyncMetadata) {
       if (!userId) return;
       const sanitizedState = stripEmployeesFromPersistedAppState(state);
       // Caché rápida local inmediata (sin empleados)
       saveUserAppState(userId, sanitizedState, storageOverride);
-      pending = { userId, state: sanitizedState };
+      pending = { userId, state: sanitizedState, metadata };
       if (timer !== null) {
         clearTimeout(timer);
       }
