@@ -127,7 +127,11 @@ import {
   deleteRecipeFromAppState,
   removeRecipeFromMenusByDate,
 } from './recipeDeletion';
-import { generateViableWeekMenu, validateWeekMenu } from './ruleEngine';
+import {
+  analyzeRecentMenuHistory,
+  generateViableWeekMenu,
+  validateWeekMenu,
+} from './ruleEngine';
 import {
   createEmptyUserState,
   getUserDatabaseKey,
@@ -4905,6 +4909,265 @@ test('Planner menu import undatedFallbackMode current_week places undated menus 
   assert.equal(byName.get('Calabacín ecológico')?.productType, 'Verdura');
   assert.equal(byName.get('Pechuga de pavo fresca')?.productType, 'Carne');
   assert.equal(byName.get('Pera conferencia fresca')?.productType, 'Fruta');
+});
+
+test('Anti-repetition Prioridad 1 (6 semanas): selects only primeros and segundos untouched in the last 42 days while keeping full normative compliance', () => {
+  // Construir catálogo ampliado clonando recetas base para tener > 6 semanas de opciones frescas
+  const basePrimeros = INITIAL_RECIPES.filter((r) => r.course === 'Primero');
+  const baseSegundos = INITIAL_RECIPES.filter((r) => r.course === 'Segundo');
+  const basePostres = INITIAL_RECIPES.filter((r) => r.course === 'Postre');
+
+  const freshPrimeros = basePrimeros.map((r, idx) => ({
+    ...r,
+    id: `fresh-p-${idx}`,
+    name: `${r.name} (Nuevo ${idx + 1})`,
+  }));
+  const freshSegundos = baseSegundos.map((r, idx) => ({
+    ...r,
+    id: `fresh-s-${idx}`,
+    name: `${r.name} (Nuevo ${idx + 1})`,
+  }));
+
+  const expandedRecipes = [
+    ...basePrimeros,
+    ...freshPrimeros,
+    ...baseSegundos,
+    ...freshSegundos,
+    ...basePostres,
+  ];
+
+  // Semana objetivo: lunes 2026-11-16
+  // Historial reciente: todos los basePrimeros y baseSegundos servidos en las últimas 6 semanas (entre 3 y 35 días antes)
+  const menusByDate: Record<string, { primeroId: string | null; segundoId: string | null; postreId: string | null }> = {};
+  const recentDates = [
+    '2026-10-12', // 35 días antes (dentro de 6 sem, fuera de 3 sem)
+    '2026-10-19', // 28 días antes (dentro de 6 sem, fuera de 3 sem)
+    '2026-10-26', // 21 días antes (justo 3 semanas)
+    '2026-11-02', // 14 días antes
+    '2026-11-09', // 7 días antes
+    '2026-11-13', // 3 días antes (viernes previo)
+  ];
+  const maxRecent = Math.max(basePrimeros.length, baseSegundos.length);
+  for (let i = 0; i < maxRecent; i++) {
+    const dKey = recentDates[i % recentDates.length];
+    // Guardar en fechas distintas si hay más recetas que 6
+    const offsetDate = new Date(Date.UTC(2026, 9, 12 + i * 3));
+    const iso = offsetDate.toISOString().slice(0, 10);
+    menusByDate[iso] = {
+      primeroId: basePrimeros[i % basePrimeros.length].id,
+      segundoId: baseSegundos[i % baseSegundos.length].id,
+      postreId: basePostres[i % basePostres.length].id,
+    };
+    void dKey;
+  }
+
+  const historyAnalysis = analyzeRecentMenuHistory({
+    menusByDate,
+    targetMondayKey: '2026-11-16',
+  });
+  for (const p of basePrimeros) {
+    assert.ok(historyAnalysis.servedInLast6Weeks.has(p.id), `Expected ${p.id} in 6-week window`);
+  }
+
+  const result = generateViableWeekMenu(
+    0,
+    'Del 16 al 20 de noviembre',
+    expandedRecipes,
+    INITIAL_INGREDIENTS,
+    INITIAL_RULES,
+    undefined,
+    0,
+    undefined,
+    {
+      menusByDate,
+      targetMondayKey: '2026-11-16',
+    }
+  );
+
+  assert.equal(result.compliant, true);
+  assert.equal(result.antiRepetition?.achievedPriority, 1);
+  assert.equal(result.antiRepetition?.repeatedWithin6WeeksCount, 0);
+  assert.equal(result.antiRepetition?.repeatedWithin3WeeksCount, 0);
+
+  const chosenMainIds = Object.values(result.week.days).flatMap((d) =>
+    [d.primeroId, d.segundoId].filter((id): id is string => Boolean(id))
+  );
+  assert.equal(chosenMainIds.length, 10);
+  // Ningún plato repetido dentro de la semana
+  assert.equal(new Set(chosenMainIds).size, 10);
+  // Ningún plato servido en las últimas 6 semanas
+  for (const id of chosenMainIds) {
+    assert.equal(
+      historyAnalysis.servedInLast6Weeks.has(id),
+      false,
+      `Dish ${id} should not repeat from last 6 weeks in Priority 1`
+    );
+  }
+});
+
+test('Anti-repetition Prioridad 2 (Bloqueo estricto 3 semanas): expands to 22-42 days window prioritizing oldest-served dishes and strictly avoids last 21 days', () => {
+  // Catálogo donde TODOS los Pescado azul fueron servidos dentro de 6 semanas:
+  // uno hace 38 días (Prioridad 2, más antiguo), uno hace 24 días (Prioridad 2, más reciente), y uno hace 7 días (Prioridad 3, bloqueado)
+  const baseBlueFish = INITIAL_RECIPES.find((r) => r.mainGroup === 'Pescado azul')!;
+  const blueOldest = { ...baseBlueFish, id: 'blue-38d', name: 'Salmón al horno (38d)' };
+  const blueMid = { ...baseBlueFish, id: 'blue-24d', name: 'Caballa al horno (24d)' };
+  const blueRecent = { ...baseBlueFish, id: 'blue-7d', name: 'Atún a la plancha (7d)' };
+
+  const otherRecipes = INITIAL_RECIPES.filter((r) => r.mainGroup !== 'Pescado azul');
+  const catalog = [...otherRecipes, blueOldest, blueMid, blueRecent];
+
+  // Objetivo: lunes 2026-11-16
+  // 2026-10-09 = 38 días antes; 2026-10-23 = 24 días antes; 2026-11-09 = 7 días antes
+  const menusByDate: Record<string, { primeroId: string | null; segundoId: string | null; postreId: string | null }> = {
+    '2026-10-09': { primeroId: null, segundoId: blueOldest.id, postreId: null },
+    '2026-10-23': { primeroId: null, segundoId: blueMid.id, postreId: null },
+    '2026-11-09': { primeroId: null, segundoId: blueRecent.id, postreId: null },
+  };
+
+  const result = generateViableWeekMenu(
+    0,
+    'Del 16 al 20 de noviembre',
+    catalog,
+    INITIAL_INGREDIENTS,
+    INITIAL_RULES,
+    undefined,
+    0,
+    undefined,
+    {
+      menusByDate,
+      targetMondayKey: '2026-11-16',
+    }
+  );
+
+  assert.equal(result.compliant, true);
+  assert.equal(result.antiRepetition?.achievedPriority, 2);
+  assert.equal(result.antiRepetition?.repeatedWithin3WeeksCount, 0);
+
+  const chosenSegundos = Object.values(result.week.days)
+    .map((d) => d.segundoId)
+    .filter((id): id is string => Boolean(id));
+  // Debe elegir el Pescado azul más antiguo fuera de 3 semanas (38d) y nunca el de hace 7d
+  assert.ok(chosenSegundos.includes(blueOldest.id), 'Must prioritize oldest dish (38 days ago) in Priority 2');
+  assert.equal(chosenSegundos.includes(blueRecent.id), false, 'Must strictly block dish served 7 days ago');
+});
+
+test('Anti-repetition Prioridad 3 (Respaldo sin bloqueos): chooses oldest-served dish when all options are inside 3 weeks and never repeats same week or Friday->Monday', () => {
+  // Todos los Pescado azul fueron servidos dentro de las últimas 3 semanas:
+  // uno hace 18 días, uno hace 10 días, y uno el viernes anterior (hace 3 días)
+  const baseBlueFish = INITIAL_RECIPES.find((r) => r.mainGroup === 'Pescado azul')!;
+  const blue18d = { ...baseBlueFish, id: 'blue-18d', name: 'Salmón 18d' };
+  const blue10d = { ...baseBlueFish, id: 'blue-10d', name: 'Caballa 10d' };
+  const blueFri3d = { ...baseBlueFish, id: 'blue-3d', name: 'Trucha viernes 3d' };
+
+  const basePrimeros = INITIAL_RECIPES.filter((r) => r.course === 'Primero');
+  const friPrimero = basePrimeros[0];
+
+  const catalog = [
+    ...INITIAL_RECIPES.filter((r) => r.mainGroup !== 'Pescado azul'),
+    blue18d,
+    blue10d,
+    blueFri3d,
+  ];
+
+  // Objetivo: lunes 2026-11-16
+  // 2026-10-29 = 18 días antes; 2026-11-06 = 10 días antes; 2026-11-13 = viernes anterior (3 días antes)
+  const menusByDate: Record<string, { primeroId: string | null; segundoId: string | null; postreId: string | null }> = {
+    '2026-10-29': { primeroId: null, segundoId: blue18d.id, postreId: null },
+    '2026-11-06': { primeroId: null, segundoId: blue10d.id, postreId: null },
+    '2026-11-13': { primeroId: friPrimero.id, segundoId: blueFri3d.id, postreId: null },
+  };
+
+  const result = generateViableWeekMenu(
+    0,
+    'Del 16 al 20 de noviembre',
+    catalog,
+    INITIAL_INGREDIENTS,
+    INITIAL_RULES,
+    undefined,
+    0,
+    undefined,
+    {
+      menusByDate,
+      targetMondayKey: '2026-11-16',
+    }
+  );
+
+  assert.equal(result.compliant, true);
+  assert.equal(result.antiRepetition?.achievedPriority, 3);
+
+  const chosenSegundos = Object.values(result.week.days)
+    .map((d) => d.segundoId)
+    .filter((id): id is string => Boolean(id));
+  const chosenPrimeros = Object.values(result.week.days)
+    .map((d) => d.primeroId)
+    .filter((id): id is string => Boolean(id));
+
+  // Debe elegir el Pescado azul con última fecha más antigua (18 días atrás)
+  assert.ok(chosenSegundos.includes(blue18d.id), 'Must select oldest-served blue fish (18d)');
+  assert.equal(chosenSegundos.includes(blueFri3d.id), false, 'Must not pick Friday blue fish when older exists');
+  // Nunca repetir en la misma semana
+  assert.equal(new Set(chosenPrimeros).size, 5);
+  assert.equal(new Set(chosenSegundos).size, 5);
+  // Nunca repetir el plato del viernes inmediatamente anterior en el lunes siguiente
+  assert.notEqual(result.week.days.lunes.primeroId, friPrimero.id);
+  assert.notEqual(result.week.days.lunes.segundoId, blueFri3d.id);
+});
+
+test('Anti-repetition Postres: rotates seasonal fruits and dairy naturally without repeating the exact same fruit on consecutive days (including Friday->Monday)', () => {
+  const fruitPostres = INITIAL_RECIPES.filter(
+    (r) => r.course === 'Postre' && r.mainGroup === 'Fruta'
+  );
+  assert.ok(fruitPostres.length >= 2, 'Need at least 2 fruits in seed data');
+  const fridayFruit = fruitPostres[0];
+
+  // Viernes 2026-11-13 sirvió fridayFruit -> Lunes 2026-11-16 NO debe repetir exactamente esa misma fruta
+  const menusByDate: Record<string, { primeroId: string | null; segundoId: string | null; postreId: string | null }> = {
+    '2026-11-13': { primeroId: null, segundoId: null, postreId: fridayFruit.id },
+  };
+
+  for (let seed = 0; seed < 8; seed++) {
+    const result = generateViableWeekMenu(
+      0,
+      'Del 16 al 20 de noviembre',
+      INITIAL_RECIPES,
+      INITIAL_INGREDIENTS,
+      INITIAL_RULES,
+      undefined,
+      seed,
+      undefined,
+      {
+        menusByDate,
+        targetMondayKey: '2026-11-16',
+      }
+    );
+
+    assert.equal(result.compliant, true);
+    // La reutilización natural de frutas NO debe degradar la prioridad de primeros/segundos
+    assert.equal(result.antiRepetition?.achievedPriority, 1);
+
+    // Lunes no repite la misma pieza de fruta que el viernes anterior
+    assert.notEqual(
+      result.week.days.lunes.postreId,
+      fridayFruit.id,
+      `Monday must not repeat Friday fruit (seed=${seed})`
+    );
+
+    // Ningún par de días consecutivos repite exactamente la misma pieza de fruta
+    const orderedDays = [
+      result.week.days.lunes,
+      result.week.days.martes,
+      result.week.days.miercoles,
+      result.week.days.jueves,
+      result.week.days.viernes,
+    ];
+    for (let i = 1; i < orderedDays.length; i++) {
+      assert.notEqual(
+        orderedDays[i].postreId,
+        orderedDays[i - 1].postreId,
+        `Consecutive days ${i - 1}->${i} repeated exact same dessert (seed=${seed})`
+      );
+    }
+  }
 });
 
 

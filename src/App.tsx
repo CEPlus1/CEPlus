@@ -1947,8 +1947,13 @@ export default function App() {
           ? school.customIngredients
           : prev.sharedIngredients;
 
-      const weekYears = Array.from(new Set(weekInfo.days.map((d) => d.year)));
-      const resolvedHolidays = resolveSchoolHolidaysForYears(school, weekYears);
+      const historyYears = Array.from(
+        new Set([
+          ...weekInfo.days.map((d) => d.year),
+          weekInfo.days[0].year - 1,
+        ])
+      );
+      const resolvedHolidays = resolveSchoolHolidaysForYears(school, historyYears);
 
       const holidayDays: Partial<Record<DayOfWeek, HolidayEntry>> = {};
       for (const dayInfo of weekInfo.days) {
@@ -1964,7 +1969,12 @@ export default function App() {
         school.rules,
         school.diners,
         nextSeed,
-        holidayDays
+        holidayDays,
+        {
+          menusByDate: school.menusByDate,
+          targetMondayKey: weekInfo.mondayKey,
+          holidaysByDate: resolvedHolidays,
+        }
       );
 
       const nextMenusByDate = { ...school.menusByDate };
@@ -1982,6 +1992,14 @@ export default function App() {
         return `${dayInfo.shortDateLabel}: ${recipesMap.get(d.primeroId ?? '') ?? '—'} / ${recipesMap.get(d.segundoId ?? '') ?? '—'} / ${recipesMap.get(d.postreId ?? '') ?? '—'}`;
       });
 
+      const antiRepNote = result.antiRepetition?.hadRecentHistory
+        ? result.antiRepetition.achievedPriority === 1
+          ? ' (sin repetir primeros ni segundos de las últimas 6 semanas)'
+          : result.antiRepetition.achievedPriority === 2
+            ? ' (sin repetir platos de las últimas 3 semanas)'
+            : ' (priorizando los platos con fecha de servicio más antigua)'
+        : '';
+
       const entry = createAuditEntry({
         author: prev.currentUser,
         schoolId: school.id,
@@ -1990,8 +2008,8 @@ export default function App() {
         action: 'generate',
         entityName: `${weekInfo.rangeLabel} · Generación automática`,
         summary: result.compliant
-          ? 'Combinación semanal viable generada cumpliendo todas las reglas activas.'
-          : 'Combinación semanal generada con la mejor aproximación disponible.',
+          ? `Combinación semanal viable generada cumpliendo todas las reglas activas${antiRepNote}.`
+          : `Combinación semanal generada con la mejor aproximación disponible${antiRepNote}.`,
         details,
       });
 
