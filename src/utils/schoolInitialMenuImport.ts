@@ -52,6 +52,7 @@ export interface SchoolInitialMenuImportPayload {
   fileName: string;
   summary: string;
   usedPreviousWeekFallback: boolean;
+  usedVisibleWeekFallback?: boolean;
   dateRangeLabel: string;
   plannedDaysCount: number;
   menusByDate: Record<string, DayMenu>;
@@ -268,22 +269,33 @@ export interface ResolvedMenuDayPlacement {
   day: ExtractedMenuDay;
 }
 
+export type UndatedMenuFallbackMode = 'previous_week' | 'current_week';
+
 /**
  * Asigna fechas reales `YYYY-MM-DD` a cada día extraído del menú:
  * - Si el documento trae fechas explícitas válidas, las respeta exactamente (pasadas o futuras).
- * - Si el documento NO trae fechas, coloca los platos automáticamente en los días lectivos
- *   de la semana inmediatamente anterior (y si hubiera varias semanas sin fecha, en semanas
- *   consecutivas anteriores terminando en la semana inmediatamente anterior).
+ * - Si el documento NO trae fechas:
+ *   * `previous_week` (por defecto al crear centro): coloca los platos en los días lectivos de la semana inmediatamente anterior.
+ *   * `current_week` (al importar desde Planificación): coloca los platos en los días lectivos de la semana visible actualmente.
  */
 export function resolveExtractedMenuDayDates(
   extractedDoc: ExtractedInitialMenuDocument,
   referenceDate: Date = new Date(),
-  calendarConfig?: Partial<SchoolCalendarConfig> | null
+  calendarConfig?: Partial<SchoolCalendarConfig> | null,
+  options?: {
+    undatedFallbackMode?: UndatedMenuFallbackMode;
+    existingHolidaysByDate?: Record<string, HolidayEntry>;
+  }
 ): {
   placements: ResolvedMenuDayPlacement[];
   usedPreviousWeekFallback: boolean;
+  usedVisibleWeekFallback: boolean;
   dateRangeLabel: string;
 } {
+  const undatedFallbackMode: UndatedMenuFallbackMode =
+    options?.undatedFallbackMode ?? 'previous_week';
+  const existingHolidaysByDate = options?.existingHolidaysByDate ?? {};
+
   const validDays = extractedDoc.days.filter(
     (d) =>
       d.isHoliday ||
@@ -294,6 +306,7 @@ export function resolveExtractedMenuDayDates(
     return {
       placements: [],
       usedPreviousWeekFallback: false,
+      usedVisibleWeekFallback: false,
       dateRangeLabel: '',
     };
   }
@@ -313,9 +326,12 @@ export function resolveExtractedMenuDayDates(
       placements.push({ dateKey: iso, day });
     }
   } else {
-    // Sin fechas en el documento -> días lectivos de la semana inmediatamente anterior
+    // Sin fechas en el documento -> semana visible actual (Planificación) o semana anterior (alta inicial)
     const currentMonday = getMondayOfWeek(referenceDate);
-    const previousMonday = addDays(currentMonday, -7);
+    const anchorMonday =
+      undatedFallbackMode === 'current_week'
+        ? currentMonday
+        : addDays(currentMonday, -7);
 
     // Agrupar por semana si el documento contiene varias semanas sin fecha
     const hasExplicitWeekIndex = validDays.some(
@@ -360,21 +376,26 @@ export function resolveExtractedMenuDayDates(
     const totalWeeks = groupedWeeks.length;
     const effectiveConfig = normalizeSchoolCalendarConfig(calendarConfig);
     const yearsSet = new Set<number>();
+    const resolveWeekMonday = (idx: number): Date => {
+      if (undatedFallbackMode === 'current_week') {
+        return addDays(anchorMonday, 7 * idx);
+      }
+      const offsetWeeks = totalWeeks - 1 - idx;
+      return addDays(anchorMonday, -7 * offsetWeeks);
+    };
+
     for (let w = 0; w < totalWeeks; w++) {
-      const offsetWeeks = totalWeeks - 1 - w;
-      const monday = addDays(previousMonday, -7 * offsetWeeks);
+      const monday = resolveWeekMonday(w);
       yearsSet.add(monday.getFullYear());
       yearsSet.add(addDays(monday, 4).getFullYear());
     }
-    const nationalHolidays = resolveSchoolHolidaysForYears(
-      { calendarConfig: effectiveConfig, holidaysByDate: {} },
+    const effectiveHolidays = resolveSchoolHolidaysForYears(
+      { calendarConfig: effectiveConfig, holidaysByDate: existingHolidaysByDate },
       Array.from(yearsSet)
     );
 
     groupedWeeks.forEach((weekDays, idx) => {
-      // La última semana aterriza exactamente en la semana inmediatamente anterior
-      const offsetWeeks = totalWeeks - 1 - idx;
-      const weekMonday = addDays(previousMonday, -7 * offsetWeeks);
+      const weekMonday = resolveWeekMonday(idx);
       const weekDateKeys = DAYS_OF_WEEK.map((_, i) =>
         formatDateKey(addDays(weekMonday, i))
       );
@@ -392,11 +413,11 @@ export function resolveExtractedMenuDayDates(
         }
       } else {
         // Priorizar días lectivos (no festivos) de esa semana, y si sobran platos usar el resto de Lun-Vie
-        const workingKeys = weekDateKeys.filter((k) => !nationalHolidays[k]);
-        const holidayKeys = weekDateKeys.filter((k) => Boolean(nationalHolidays[k]));
+        const workingKeys = weekDateKeys.filter((k) => !effectiveHolidays[k]);
+        const holidayKeys = weekDateKeys.filter((k) => Boolean(effectiveHolidays[k]));
         const orderedSlots = [...workingKeys, ...holidayKeys];
 
-        weekDays.forEach((day, pos) => {
+        weekDays.forEach((day) => {
           let targetKey: string | undefined;
           if (day.dayOfWeek) {
             const preferred = weekDateKeys[DAY_OF_WEEK_INDEX[day.dayOfWeek]];
@@ -427,7 +448,10 @@ export function resolveExtractedMenuDayDates(
 
   return {
     placements,
-    usedPreviousWeekFallback: !useExplicitDates,
+    usedPreviousWeekFallback:
+      !useExplicitDates && undatedFallbackMode === 'previous_week',
+    usedVisibleWeekFallback:
+      !useExplicitDates && undatedFallbackMode === 'current_week',
     dateRangeLabel,
   };
 }
@@ -445,6 +469,8 @@ export function buildSchoolInitialMenuImportCommit(params: {
   existingIngredients: Ingredient[];
   referenceDate?: Date;
   calendarConfig?: Partial<SchoolCalendarConfig> | null;
+  undatedFallbackMode?: UndatedMenuFallbackMode;
+  existingHolidaysByDate?: Record<string, HolidayEntry>;
   idTimestamp?: number;
 }): SchoolInitialMenuImportPayload {
   const {
@@ -454,6 +480,8 @@ export function buildSchoolInitialMenuImportCommit(params: {
     existingIngredients,
     referenceDate = new Date(),
     calendarConfig,
+    undatedFallbackMode = 'previous_week',
+    existingHolidaysByDate,
     idTimestamp = Date.now(),
   } = params;
 
@@ -500,8 +528,15 @@ export function buildSchoolInitialMenuImportCommit(params: {
     return fromAll?.id ?? null;
   };
 
-  const { placements, usedPreviousWeekFallback, dateRangeLabel } =
-    resolveExtractedMenuDayDates(extractedDoc, referenceDate, calendarConfig);
+  const {
+    placements,
+    usedPreviousWeekFallback,
+    usedVisibleWeekFallback,
+    dateRangeLabel,
+  } = resolveExtractedMenuDayDates(extractedDoc, referenceDate, calendarConfig, {
+    undatedFallbackMode,
+    existingHolidaysByDate,
+  });
 
   const menusByDate: Record<string, DayMenu> = {};
   const holidaysByDate: Record<string, HolidayEntry> = {};
@@ -531,6 +566,7 @@ export function buildSchoolInitialMenuImportCommit(params: {
     fileName: extractedDoc.fileName,
     summary: extractedDoc.summary,
     usedPreviousWeekFallback,
+    usedVisibleWeekFallback,
     dateRangeLabel,
     plannedDaysCount,
     menusByDate,

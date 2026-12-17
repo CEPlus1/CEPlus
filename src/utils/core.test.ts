@@ -4725,6 +4725,188 @@ test('cloudStorageService sends user_id, data, updated_at, usuario_email, and no
   }
 });
 
+test('Planner menu import undatedFallbackMode current_week places undated menus on visible week working days skipping custom holidays and creates recipes + ingredients with productType', () => {
+  // Semana visible: lunes 2026-10-19 a viernes 2026-10-23, con miércoles 2026-10-21 marcado festivo local
+  const visibleWeekMonday = new Date(2026, 9, 19);
+  const existingHolidaysByDate = {
+    '2026-10-21': {
+      type: 'festivo' as const,
+      reason: 'Festivo local del centro',
+    },
+  };
+
+  const undatedNoLabelsDoc = {
+    fileName: 'menu-octubre.pdf',
+    summary: 'Menú semanal sin fechas ni días de semana',
+    hasExplicitDates: false,
+    days: [
+      {
+        primero: 'Crema de calabacín casera',
+        segundo: 'Pechuga de pavo a la plancha',
+        postre: 'Pera de temporada',
+      },
+      {
+        primero: 'Arroz con verduras de huerta',
+        segundo: 'Merluza en salsa verde',
+        postre: 'Manzana roja',
+      },
+      {
+        primero: 'Lentejas con verduras',
+        segundo: 'Tortilla francesa',
+        postre: 'Yogur natural',
+      },
+    ],
+  };
+
+  const resolvedUndated = resolveExtractedMenuDayDates(
+    undatedNoLabelsDoc,
+    visibleWeekMonday,
+    null,
+    {
+      undatedFallbackMode: 'current_week',
+      existingHolidaysByDate,
+    }
+  );
+
+  assert.equal(resolvedUndated.usedVisibleWeekFallback, true);
+  assert.equal(resolvedUndated.usedPreviousWeekFallback, false);
+  // Lunes 19, Martes 20, y salta Miércoles 21 (festivo local) -> Jueves 22!
+  assert.deepEqual(
+    resolvedUndated.placements.map((p) => p.dateKey),
+    ['2026-10-19', '2026-10-20', '2026-10-22']
+  );
+
+  // Con nombres de día de la semana -> asigna exactamente al día correspondiente de la semana visible
+  const undatedWithWeekdayDoc = {
+    ...undatedNoLabelsDoc,
+    days: [
+      { ...undatedNoLabelsDoc.days[0], dayOfWeek: 'lunes' as const },
+      { ...undatedNoLabelsDoc.days[1], dayOfWeek: 'martes' as const },
+      { ...undatedNoLabelsDoc.days[2], dayOfWeek: 'viernes' as const },
+    ],
+  };
+  const resolvedWithWeekdays = resolveExtractedMenuDayDates(
+    undatedWithWeekdayDoc,
+    visibleWeekMonday,
+    null,
+    {
+      undatedFallbackMode: 'current_week',
+      existingHolidaysByDate,
+    }
+  );
+  assert.deepEqual(
+    resolvedWithWeekdays.placements.map((p) => p.dateKey),
+    ['2026-10-19', '2026-10-20', '2026-10-23']
+  );
+
+  const undatedDoc = undatedNoLabelsDoc;
+
+  const generatedDrafts = [
+    {
+      tempId: 'd-crema',
+      sourceDishName: 'Crema de calabacín casera',
+      name: 'Crema de calabacín casera',
+      course: 'Primero' as const,
+      mainGroup: 'Verdura' as const,
+      technique: 'Guiso' as const,
+      steps: '1. Sofreír verduras.\n2. Cocer y triturar.',
+      appccNotes: 'Servir caliente a >65 ºC',
+      selected: true,
+      ingredients: [
+        {
+          name: 'Calabacín ecológico',
+          grams: { infantil: 70, primaria1: 100, primaria2: 130 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 2.1,
+          wastePercent: 10,
+          nutritionalGroup: 'Verdura' as const,
+          productType: 'Verdura' as const,
+          season: 'Todo el año' as const,
+          allergens: [],
+        },
+      ],
+    },
+    {
+      tempId: 'd-pavo',
+      sourceDishName: 'Pechuga de pavo a la plancha',
+      name: 'Pechuga de pavo a la plancha',
+      course: 'Segundo' as const,
+      mainGroup: 'Carne blanca' as const,
+      technique: 'Plancha' as const,
+      steps: '1. Planchar pechuga con AOVE.',
+      appccNotes: 'Alcanzar 75 ºC en centro de pieza',
+      selected: true,
+      ingredients: [
+        {
+          name: 'Pechuga de pavo fresca',
+          grams: { infantil: 50, primaria1: 75, primaria2: 100 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 7.4,
+          wastePercent: 5,
+          nutritionalGroup: 'Carne blanca' as const,
+          productType: 'Carne' as const,
+          season: 'Todo el año' as const,
+          allergens: [],
+        },
+      ],
+    },
+    {
+      tempId: 'd-pera',
+      sourceDishName: 'Pera de temporada',
+      name: 'Pera de temporada',
+      course: 'Postre' as const,
+      mainGroup: 'Fruta' as const,
+      technique: 'Crudo' as const,
+      steps: '1. Lavar y servir fresca.',
+      appccNotes: 'Lavar y desinfectar',
+      selected: true,
+      ingredients: [
+        {
+          name: 'Pera conferencia fresca',
+          grams: { infantil: 90, primaria1: 110, primaria2: 130 },
+          unit: 'kg' as const,
+          estimatedPricePerUnit: 2.2,
+          wastePercent: 12,
+          nutritionalGroup: 'Fruta' as const,
+          productType: 'Fruta' as const,
+          season: 'Otoño/Invierno' as const,
+          allergens: [],
+        },
+      ],
+    },
+  ];
+
+  const commit = buildSchoolInitialMenuImportCommit({
+    extractedDoc: {
+      ...undatedDoc,
+      days: [undatedDoc.days[0]],
+    },
+    generatedDrafts,
+    existingRecipes: [],
+    existingIngredients: [],
+    referenceDate: visibleWeekMonday,
+    undatedFallbackMode: 'current_week',
+    existingHolidaysByDate,
+  });
+
+  assert.equal(commit.usedVisibleWeekFallback, true);
+  assert.equal(commit.plannedDaysCount, 1);
+  assert.ok(commit.menusByDate['2026-10-19']);
+  assert.equal(commit.newRecipes.length, 3);
+  assert.equal(commit.newIngredients.length, 3);
+
+  // Verifica gramaje unificado silencioso (media + 10%): media(70,100,130)=100 -> 110g
+  const crema = commit.newRecipes.find((r) => r.name === 'Crema de calabacín casera');
+  assert.ok(crema);
+  assert.equal(calculateUnifiedPortionGrams(crema.ingredients[0].grams), 110);
+
+  // Verifica productType asignado correctamente en cada ingrediente nuevo
+  const byName = new Map(commit.newIngredients.map((i) => [i.name, i]));
+  assert.equal(byName.get('Calabacín ecológico')?.productType, 'Verdura');
+  assert.equal(byName.get('Pechuga de pavo fresca')?.productType, 'Carne');
+  assert.equal(byName.get('Pera conferencia fresca')?.productType, 'Fruta');
+});
+
 
 
 

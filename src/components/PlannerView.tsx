@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eraser,
+  FileUp,
   Leaf,
   MapPin,
   Maximize2,
@@ -47,7 +48,9 @@ import {
 } from '../utils/calculations';
 import { validateWeekMenu } from '../utils/ruleEngine';
 import { getHolidayDisplayMeta } from '../utils/spanishSchoolCalendar';
+import { SchoolInitialMenuImportPayload } from '../utils/schoolInitialMenuImport';
 import { CePlusLogo } from './CePlusLogo';
+import { PlannerMenuImportModal } from './PlannerMenuImportModal';
 import { WeeklyMenuExportModal } from './WeeklyMenuExportModal';
 
 interface PlannerViewProps {
@@ -84,6 +87,7 @@ interface PlannerViewProps {
     weekRangeLabel: string;
     details?: string[];
   }) => void;
+  onImportMenuPayload: (payload: SchoolInitialMenuImportPayload) => void;
 }
 
 interface ContextMenuState {
@@ -123,12 +127,14 @@ export function PlannerView({
   onGoToSchoolsTemplate,
   onSaveSchoolRecipients,
   onLogMenuExport,
+  onImportMenuPayload,
 }: PlannerViewProps) {
   const [calendarMode, setCalendarMode] = useState<'mensual' | 'semanal'>('mensual');
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [holidayModal, setHolidayModal] = useState<HolidayModalState | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [isImportMenuModalOpen, setIsImportMenuModalOpen] = useState<boolean>(false);
 
   // Cerrar menú contextual al pulsar Escape, hacer clic fuera o desplazarse
   useEffect(() => {
@@ -284,6 +290,80 @@ export function PlannerView({
       `Combinación viable generada automáticamente (${weekInfo.rangeLabel}) para ${school.name}.`
     );
   };
+
+  const visibleWeekReferenceDate = useMemo(() => {
+    const key = activeWeekInfo?.mondayKey;
+    if (key && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
+      const [y, m, d] = key.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+    return new Date(viewYear, viewMonth, 1);
+  }, [activeWeekInfo, viewYear, viewMonth]);
+
+  const handlePlannerMenuImportComplete = (
+    payload: SchoolInitialMenuImportPayload
+  ) => {
+    onImportMenuPayload(payload);
+    setIsImportMenuModalOpen(false);
+
+    const importedDates = Object.keys(payload.menusByDate).sort();
+    const firstDateKey = importedDates[0];
+    if (firstDateKey && /^\d{4}-\d{2}-\d{2}$/.test(firstDateKey)) {
+      const [y, m, d] = firstDateKey.split('-').map(Number);
+      const firstDate = new Date(y, m - 1, d);
+      const nextMondayKey = formatDateKey(getMondayOfWeek(firstDate));
+      if (y !== viewYear || m - 1 !== viewMonth) {
+        onChangeMonth(y, m - 1, nextMondayKey);
+      } else {
+        onSelectMondayKey(nextMondayKey);
+      }
+    }
+
+    const summaryParts: string[] = [
+      `${payload.plannedDaysCount} ${
+        payload.plannedDaysCount === 1 ? 'día planificado' : 'días planificados'
+      } (${payload.dateRangeLabel})`,
+    ];
+    if (payload.newRecipes.length > 0) {
+      summaryParts.push(
+        `${payload.newRecipes.length} ${
+          payload.newRecipes.length === 1 ? 'plato nuevo' : 'platos nuevos'
+        } en recetario`
+      );
+    } else if (payload.reusedRecipesCount > 0) {
+      summaryParts.push(
+        `${payload.reusedRecipesCount} ${
+          payload.reusedRecipesCount === 1 ? 'plato vinculado' : 'platos vinculados'
+        }`
+      );
+    }
+    if (payload.newIngredients.length > 0) {
+      summaryParts.push(
+        `${payload.newIngredients.length} ${
+          payload.newIngredients.length === 1
+            ? 'ingrediente añadido'
+            : 'ingredientes añadidos'
+        }`
+      );
+    }
+    setFeedbackBanner(
+      `Menú importado correctamente: ${summaryParts.join(' · ')}.`
+    );
+  };
+
+  const importMenuModalOverlay = isImportMenuModalOpen ? (
+    <PlannerMenuImportModal
+      schoolName={school.name}
+      recipes={recipes}
+      ingredients={ingredients}
+      calendarConfig={school.calendarConfig}
+      existingHolidaysByDate={holidaysByDate}
+      visibleWeekReferenceDate={visibleWeekReferenceDate}
+      visibleWeekLabel={activeWeekInfo?.rangeLabel}
+      onClose={() => setIsImportMenuModalOpen(false)}
+      onImportComplete={handlePlannerMenuImportComplete}
+    />
+  ) : null;
 
   // Menú contextual (clic derecho en celda o tarjeta de día)
   const handleDayContextMenu = (
@@ -704,6 +784,15 @@ export function PlannerView({
             </button>
             <button
               type="button"
+              data-testid="planner-import-menu-btn"
+              onClick={() => setIsImportMenuModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-800 whitespace-nowrap"
+            >
+              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              Importar menú
+            </button>
+            <button
+              type="button"
               onClick={handlePrintMenus}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
@@ -747,7 +836,10 @@ export function PlannerView({
         </div>
 
         {feedbackBanner && (
-          <div className="no-print flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+          <div
+            data-testid="planner-feedback-banner"
+            className="no-print flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+          >
             <span>{feedbackBanner}</span>
             <button
               type="button"
@@ -1097,6 +1189,7 @@ export function PlannerView({
         </div>
 
         {holidayOverlays}
+        {importMenuModalOverlay}
       </div>
     );
   }
@@ -1155,6 +1248,15 @@ export function PlannerView({
           </button>
           <button
             type="button"
+            data-testid="planner-weekly-import-menu-btn"
+            onClick={() => setIsImportMenuModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 transition-colors hover:bg-emerald-50 whitespace-nowrap shrink-0"
+          >
+            <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+            Importar menú
+          </button>
+          <button
+            type="button"
             onClick={handlePrintMenus}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
@@ -1174,7 +1276,10 @@ export function PlannerView({
       </div>
 
       {feedbackBanner && (
-        <div className="no-print flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div
+          data-testid="planner-feedback-banner"
+          className="no-print flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+        >
           <span>{feedbackBanner}</span>
           <button
             type="button"
@@ -1863,6 +1968,7 @@ export function PlannerView({
       </div>
 
       {holidayOverlays}
+      {importMenuModalOverlay}
 
       {isExportModalOpen && activeWeekInfo && activeWeekMenu && (
         <WeeklyMenuExportModal

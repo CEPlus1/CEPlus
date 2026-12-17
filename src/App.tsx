@@ -130,7 +130,6 @@ import {
 import {
   createEmptyUserState,
   getUserDatabaseKey,
-  isWorkspaceEmpty,
   loadDemoDataForUser,
   saveUserAppState,
 } from './utils/storage';
@@ -205,6 +204,7 @@ export default function App() {
   const [generatorSeed, setGeneratorSeed] = useState<number>(0);
   const [isDemoDialogOpen, setIsDemoDialogOpen] = useState<boolean>(false);
   const [isMySchoolModalOpen, setIsMySchoolModalOpen] = useState<boolean>(false);
+  const [showQuickWelcomePanel, setShowQuickWelcomePanel] = useState<boolean>(false);
   const [schoolModalSignal, setSchoolModalSignal] = useState<number>(0);
   const [editActiveSchoolSignal, setEditActiveSchoolSignal] = useState<number>(0);
   const [bulkImportSignal, setBulkImportSignal] = useState<number>(0);
@@ -431,7 +431,17 @@ export default function App() {
     ) {
       return;
     }
+    setShowQuickWelcomePanel(false);
     setActiveModule(module);
+  };
+
+  const handleOpenWelcomePanel = () => {
+    if (activeModule !== 'planner') {
+      setActiveModule('planner');
+      setShowQuickWelcomePanel(true);
+      return;
+    }
+    setShowQuickWelcomePanel((prev) => !prev);
   };
 
   const handleAuthenticated = (user: AuthUser) => {
@@ -443,6 +453,7 @@ export default function App() {
     setEmployeesBySchool({});
     setState(null);
     setActiveModule('planner');
+    setShowQuickWelcomePanel(false);
     const now = new Date();
     setViewYear(now.getFullYear());
     setViewMonth(now.getMonth());
@@ -461,6 +472,7 @@ export default function App() {
     setEmployeesBySchool({});
     setState(null);
     setActiveModule('planner');
+    setShowQuickWelcomePanel(false);
     setMobileMenuOpen(false);
     setIsDemoDialogOpen(false);
   };
@@ -1104,6 +1116,83 @@ export default function App() {
       return {
         ...school,
         auditLogs: appendAuditLog(school.auditLogs, entry),
+      };
+    });
+  };
+
+  const handleImportPlannerMenu = (payload: SchoolInitialMenuImportPayload) => {
+    const mergeUniqueById = <T extends { id: string }>(
+      base: T[],
+      added: T[]
+    ): T[] => {
+      if (added.length === 0) return base;
+      const existingIds = new Set(base.map((item) => item.id));
+      const uniqueAdded = added.filter((item) => !existingIds.has(item.id));
+      return uniqueAdded.length > 0 ? [...base, ...uniqueAdded] : base;
+    };
+
+    updateState((prev) => {
+      const targetId = prev.activeSchoolId || prev.schools[0]?.id;
+      if (!targetId) return prev;
+      const targetSchool = prev.schools.find((s) => s.id === targetId);
+      if (!targetSchool) return prev;
+
+      const usesCustom = Boolean(targetSchool.usesCustomCatalog);
+      const nextSharedIngredients = !usesCustom
+        ? mergeUniqueById(prev.sharedIngredients, payload.newIngredients)
+        : prev.sharedIngredients;
+      const nextSharedRecipes = !usesCustom
+        ? mergeUniqueById(prev.sharedRecipes, payload.newRecipes)
+        : prev.sharedRecipes;
+
+      return {
+        ...prev,
+        sharedIngredients: nextSharedIngredients,
+        sharedRecipes: nextSharedRecipes,
+        schools: prev.schools.map((s) => {
+          if (s.id !== targetId) return s;
+
+          const importEntry = createAuditEntry({
+            author: prev.currentUser,
+            schoolId: s.id,
+            schoolName: s.name,
+            scope: 'planner',
+            action: 'create',
+            entityName: `Importación de menú · ${payload.fileName}`,
+            summary: `Menú importado desde «${payload.fileName}»: ${payload.plannedDaysCount} días planificados (${payload.dateRangeLabel}), ${payload.newRecipes.length} platos nuevos y ${payload.newIngredients.length} ingredientes añadidos.`,
+            details: [
+              ...payload.newRecipes.map(
+                (r) => `Receta: ${r.name} (${r.course} · ${r.mainGroup})`
+              ),
+              ...(payload.createdIngredientNames.length > 0
+                ? [
+                    `Ingredientes nuevos (${payload.createdIngredientNames.length}): ${payload.createdIngredientNames.join(', ')}`,
+                  ]
+                : []),
+            ],
+          });
+
+          return {
+            ...s,
+            menusByDate: {
+              ...s.menusByDate,
+              ...payload.menusByDate,
+            },
+            holidaysByDate: {
+              ...s.holidaysByDate,
+              ...payload.holidaysByDate,
+            },
+            customIngredients:
+              usesCustom && s.customIngredients
+                ? mergeUniqueById(s.customIngredients, payload.newIngredients)
+                : s.customIngredients,
+            customRecipes:
+              usesCustom && s.customRecipes
+                ? mergeUniqueById(s.customRecipes, payload.newRecipes)
+                : s.customRecipes,
+            auditLogs: appendAuditLog(s.auditLogs, importEntry),
+          };
+        }),
       };
     });
   };
@@ -2005,6 +2094,7 @@ export default function App() {
   };
 
   const handleQuickConfigureSchool = () => {
+    setShowQuickWelcomePanel(false);
     if (authUser?.role !== 'admin') {
       setIsMySchoolModalOpen(true);
       return;
@@ -2014,11 +2104,13 @@ export default function App() {
   };
 
   const handleQuickImportDishesAI = () => {
+    setShowQuickWelcomePanel(false);
     setActiveModule('recipes');
     setBulkImportSignal((prev) => prev + 1);
   };
 
   const handleQuickImportNormativePDF = () => {
+    setShowQuickWelcomePanel(false);
     if (state && state.schools.length === 0) {
       // Crear automáticamente un centro inicial vacío para que pueda cargar la normativa de inmediato
       const newId = `school-${Date.now()}`;
@@ -2452,7 +2544,7 @@ export default function App() {
     0
   );
 
-  const showOnboardingCard = isWorkspaceEmpty(state);
+  const showOnboardingCard = !activeSchool || showQuickWelcomePanel;
 
   const effectiveWorkspaceUser: AuthUser = supportSession
     ? {
@@ -2474,7 +2566,11 @@ export default function App() {
       onConfigureSchool={handleQuickConfigureSchool}
       onImportDishesAI={handleQuickImportDishesAI}
       onImportNormativePDF={handleQuickImportNormativePDF}
-      onRequestLoadDemo={() => setIsDemoDialogOpen(true)}
+      onRequestLoadDemo={() => {
+        setShowQuickWelcomePanel(false);
+        setIsDemoDialogOpen(true);
+      }}
+      onClose={activeSchool ? () => setShowQuickWelcomePanel(false) : undefined}
     />
   );
 
@@ -2497,6 +2593,7 @@ export default function App() {
         onSelectSchool={handleSelectSchool}
         onQuickConfigureSchool={handleQuickConfigureSchool}
         onOpenMySchoolSettings={() => setIsMySchoolModalOpen(true)}
+        onOpenWelcomePanel={handleOpenWelcomePanel}
         onRequestLoadDemo={() => setIsDemoDialogOpen(true)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -2664,6 +2761,7 @@ export default function App() {
                   onGoToSchoolsTemplate={handleGoToSchoolsTemplate}
                   onSaveSchoolRecipients={handleSaveSchoolRecipients}
                   onLogMenuExport={handleLogMenuExport}
+                  onImportMenuPayload={handleImportPlannerMenu}
                 />
               )}
             </div>

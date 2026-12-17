@@ -27,6 +27,7 @@ interface SidebarProps {
   onSelectSchool: (id: string) => void;
   onQuickConfigureSchool: () => void;
   onOpenMySchoolSettings: () => void;
+  onOpenWelcomePanel: () => void;
   onRequestLoadDemo: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
@@ -68,6 +69,7 @@ export function Sidebar({
   onSelectSchool,
   onQuickConfigureSchool,
   onOpenMySchoolSettings,
+  onOpenWelcomePanel,
   onRequestLoadDemo,
   mobileOpen,
   onCloseMobile,
@@ -124,40 +126,114 @@ export function Sidebar({
 
       {/* Centro escolar activo */}
       <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-3">
-        <label
-          htmlFor={isAdmin ? 'sidebar-school-selector' : undefined}
-          className="block text-[11px] font-semibold text-slate-600 mb-1"
-        >
-          {isAdmin ? 'Colegio activo' : 'Mi centro escolar'}
-        </label>
-        {activeSchool ? (
+        {isAdmin ? (
           <>
-            <div className="flex items-center gap-2">
-              {activeSchool.logoDataUrl && (
-                <img
-                  src={activeSchool.logoDataUrl}
-                  alt={`Logotipo de ${activeSchool.name}`}
-                  className="h-8 w-8 shrink-0 rounded border border-slate-200 bg-white object-contain p-0.5"
-                />
-              )}
-              {isAdmin ? (
-                <select
-                  id="sidebar-school-selector"
-                  value={activeSchool.id}
-                  onChange={(e) => onSelectSchool(e.target.value)}
-                  className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+            <button
+              type="button"
+              data-testid="sidebar-open-welcome-btn"
+              onClick={() => {
+                onOpenWelcomePanel();
+                onCloseMobile();
+              }}
+              title="Abrir panel de inicio y configuración rápida"
+              className="mb-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 transition-colors hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-emerald-800 rounded"
+            >
+              <span>Mi centro escolar</span>
+              <span className="text-slate-400 font-normal">· Inicio</span>
+            </button>
+            {activeSchool ? (
+              <>
+                <div className="flex items-center gap-2">
+                  {activeSchool.logoDataUrl && (
+                    <img
+                      src={activeSchool.logoDataUrl}
+                      alt={`Logotipo de ${activeSchool.name}`}
+                      className="h-8 w-8 shrink-0 rounded border border-slate-200 bg-white object-contain p-0.5"
+                    />
+                  )}
+                  <select
+                    id="sidebar-school-selector"
+                    aria-label="Seleccionar colegio activo"
+                    value={activeSchool.id}
+                    onChange={(e) => onSelectSchool(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+                  >
+                    {schools.map((school) => (
+                      <option key={school.id} value={school.id}>
+                        {school.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenWelcomePanel();
+                      onCloseMobile();
+                    }}
+                    className="truncate text-left hover:text-emerald-900 transition-colors"
+                  >
+                    {activeSchool.city || activeSchool.code
+                      ? [
+                          activeSchool.city,
+                          activeSchool.code ? `Cód. ${activeSchool.code}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : activeSchool.name}
+                  </button>
+                  <span className="shrink-0 text-emerald-900 font-medium">
+                    {activeSchool.usesCustomCatalog ? 'Catálogo propio' : 'Base común'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-xs text-slate-500">
+                  Aún no has añadido ningún colegio.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onQuickConfigureSchool();
+                    onCloseMobile();
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-emerald-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
                 >
-                  {schools.map((school) => (
-                    <option key={school.id} value={school.id}>
-                      {school.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Configurar mi colegio
+                </button>
+              </div>
+            )}
+          </>
+        ) : activeSchool ? (
+          <>
+            <button
+              type="button"
+              data-testid="sidebar-open-welcome-btn"
+              onClick={() => {
+                onOpenWelcomePanel();
+                onCloseMobile();
+              }}
+              title="Abrir panel de inicio y configuración rápida"
+              className="group w-full rounded-md px-1.5 py-1 -mx-1.5 -mt-1 text-left transition-colors hover:bg-white hover:ring-1 hover:ring-emerald-700/30 focus-visible:outline-2 focus-visible:outline-emerald-800"
+            >
+              <span className="block text-[11px] font-semibold text-slate-600 group-hover:text-emerald-900 mb-1">
+                Mi centro escolar
+              </span>
+              <div className="flex items-center gap-2">
+                {activeSchool.logoDataUrl && (
+                  <img
+                    src={activeSchool.logoDataUrl}
+                    alt={`Logotipo de ${activeSchool.name}`}
+                    className="h-8 w-8 shrink-0 rounded border border-slate-200 bg-white object-contain p-0.5"
+                  />
+                )}
                 <div className="min-w-0 flex-1">
                   <p
                     data-testid="sidebar-assigned-school-name"
-                    className="truncate text-xs font-semibold text-slate-900"
+                    className="truncate text-xs font-semibold text-slate-900 group-hover:text-emerald-950"
                   >
                     {activeSchool.name}
                   </p>
@@ -172,41 +248,34 @@ export function Sidebar({
                       : 'Datos por completar'}
                   </p>
                 </div>
-              )}
-            </div>
-            {isAdmin ? (
-              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                <span className="truncate">
-                  {activeSchool.city || activeSchool.code
-                    ? [
-                        activeSchool.city,
-                        activeSchool.code ? `Cód. ${activeSchool.code}` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    : 'Datos por completar'}
-                </span>
-                <span className="shrink-0 text-emerald-900 font-medium">
-                  {activeSchool.usesCustomCatalog ? 'Catálogo propio' : 'Base común'}
-                </span>
               </div>
-            ) : (
-              <button
-                type="button"
-                data-testid="sidebar-my-school-settings-btn"
-                onClick={() => {
-                  onOpenMySchoolSettings();
-                  onCloseMobile();
-                }}
-                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-700/50 hover:bg-emerald-50/50 hover:text-emerald-950 whitespace-nowrap"
-              >
-                <Settings className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                Ajustes de mi centro
-              </button>
-            )}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-my-school-settings-btn"
+              onClick={() => {
+                onOpenMySchoolSettings();
+                onCloseMobile();
+              }}
+              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-700/50 hover:bg-emerald-50/50 hover:text-emerald-950 whitespace-nowrap"
+            >
+              <Settings className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              Ajustes de mi centro
+            </button>
           </>
         ) : (
           <div className="space-y-2">
+            <button
+              type="button"
+              data-testid="sidebar-open-welcome-btn"
+              onClick={() => {
+                onOpenWelcomePanel();
+                onCloseMobile();
+              }}
+              className="block text-[11px] font-semibold text-slate-600 hover:text-emerald-900 mb-1"
+            >
+              Mi centro escolar
+            </button>
             <p className="text-xs text-slate-500">
               Aún no has añadido ningún colegio.
             </p>

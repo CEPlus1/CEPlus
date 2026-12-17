@@ -4,6 +4,7 @@ import {
   Building2,
   Database,
   FileUp,
+  X,
 } from 'lucide-react';
 import { AuthUser } from '../types';
 
@@ -18,6 +19,7 @@ interface OnboardingWelcomeCardProps {
   onImportDishesAI: () => void;
   onImportNormativePDF: () => void;
   onRequestLoadDemo: () => void;
+  onClose?: () => void;
 }
 
 export function OnboardingWelcomeCard({
@@ -31,6 +33,7 @@ export function OnboardingWelcomeCard({
   onImportDishesAI,
   onImportNormativePDF,
   onRequestLoadDemo,
+  onClose,
 }: OnboardingWelcomeCardProps) {
   const firstName = user.fullName.trim().split(/\s+/)[0] || user.fullName;
 
@@ -63,6 +66,18 @@ export function OnboardingWelcomeCard({
             )}
           </p>
         </div>
+        {onClose && (
+          <button
+            type="button"
+            data-testid="close-welcome-panel-btn"
+            onClick={onClose}
+            aria-label="Cerrar panel de inicio"
+            className="inline-flex items-center gap-1.5 self-start rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            Ocultar panel
+          </button>
+        )}
       </div>
 
       {/* 3 acciones rápidas de inicio */}
