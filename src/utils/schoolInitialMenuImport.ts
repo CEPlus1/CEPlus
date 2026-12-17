@@ -17,6 +17,7 @@ import {
   parseDateKey,
 } from './calendarDates';
 import { buildRecipeImportCommit } from './recipeImportUtils';
+import { splitMainAndSideDish } from './sideDishUtils';
 import {
   normalizeSchoolCalendarConfig,
   resolveSchoolHolidaysForYears,
@@ -30,9 +31,35 @@ export interface ExtractedMenuDay {
   weekIndex?: number; // 0-based para menús multi-semana sin fechas explícitas
   primero?: string;
   segundo?: string;
+  guarnicion?: string;
   postre?: string;
   isHoliday?: boolean;
   holidayReason?: string;
+}
+
+/**
+ * Si un día importado trae el segundo plato unido a su guarnición
+ * (ej. "Abadejo a la plancha con papas arrugadas") y no tiene campo `guarnicion`,
+ * los separa automáticamente para guardarlos de forma independiente.
+ */
+export function normalizeExtractedMenuDaySideDish(
+  day: ExtractedMenuDay
+): ExtractedMenuDay {
+  if (day.isHoliday) return day;
+  const cleanGuarnicion = day.guarnicion?.trim();
+  const cleanSegundo = day.segundo?.trim();
+
+  if (cleanSegundo && !cleanGuarnicion) {
+    const split = splitMainAndSideDish(cleanSegundo);
+    if (split.sideDish) {
+      return {
+        ...day,
+        segundo: split.mainDish,
+        guarnicion: split.sideDish,
+      };
+    }
+  }
+  return day;
 }
 
 export interface ExtractedInitialMenuDocument {
@@ -239,10 +266,12 @@ export function collectUniqueDishesToGenerate(
     });
   };
 
-  for (const day of days) {
+  for (const rawDay of days) {
+    const day = normalizeExtractedMenuDaySideDish(rawDay);
     if (day.isHoliday) continue;
     registerDish(day.primero, 'Primero');
     registerDish(day.segundo, 'Segundo');
+    registerDish(day.guarnicion, 'Guarnición');
     registerDish(day.postre, 'Postre');
   }
 
@@ -296,11 +325,18 @@ export function resolveExtractedMenuDayDates(
     options?.undatedFallbackMode ?? 'previous_week';
   const existingHolidaysByDate = options?.existingHolidaysByDate ?? {};
 
-  const validDays = extractedDoc.days.filter(
-    (d) =>
-      d.isHoliday ||
-      Boolean(d.primero?.trim() || d.segundo?.trim() || d.postre?.trim())
-  );
+  const validDays = extractedDoc.days
+    .map(normalizeExtractedMenuDaySideDish)
+    .filter(
+      (d) =>
+        d.isHoliday ||
+        Boolean(
+          d.primero?.trim() ||
+            d.segundo?.trim() ||
+            d.guarnicion?.trim() ||
+            d.postre?.trim()
+        )
+    );
 
   if (validDays.length === 0) {
     return {
@@ -552,12 +588,19 @@ export function buildSchoolInitialMenuImportCommit(params: {
       continue;
     }
 
-    const primeroId = resolveDishId(day.primero, 'Primero');
-    const segundoId = resolveDishId(day.segundo, 'Segundo');
-    const postreId = resolveDishId(day.postre, 'Postre');
+    const normalizedDay = normalizeExtractedMenuDaySideDish(day);
+    const primeroId = resolveDishId(normalizedDay.primero, 'Primero');
+    const segundoId = resolveDishId(normalizedDay.segundo, 'Segundo');
+    const guarnicionId = resolveDishId(normalizedDay.guarnicion, 'Guarnición');
+    const postreId = resolveDishId(normalizedDay.postre, 'Postre');
 
-    if (primeroId || segundoId || postreId) {
-      menusByDate[dateKey] = { primeroId, segundoId, postreId };
+    if (primeroId || segundoId || guarnicionId || postreId) {
+      menusByDate[dateKey] = {
+        primeroId,
+        segundoId,
+        guarnicionId,
+        postreId,
+      };
       plannedDaysCount += 1;
     }
   }

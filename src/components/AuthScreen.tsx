@@ -9,6 +9,7 @@ import {
   KeyRound,
   Lock,
   Mail,
+  Megaphone,
   RefreshCw,
   ShieldCheck,
   User,
@@ -18,6 +19,7 @@ import {
   FormEvent,
   KeyboardEvent,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -26,11 +28,13 @@ import {
   authService,
   isLocalAuthMode,
 } from '../services/authService';
-import { AuthUser, GlobalAppConfig } from '../types';
+import { AuthUser, GlobalAppConfig, NovedadItem } from '../types';
+import { formatNovedadDate, sortNovedadesDesc } from '../utils/novedadesUtils';
 import { CePlusLogo } from './CePlusLogo';
 
 interface AuthScreenProps {
   globalConfig: GlobalAppConfig;
+  novedades?: NovedadItem[];
   onAuthenticated: (user: AuthUser) => void;
 }
 
@@ -44,9 +48,17 @@ type AuthStep =
 
 const EMPTY_DIGITS = ['', '', '', '', '', ''];
 
-export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({
+  globalConfig,
+  novedades = [],
+  onAuthenticated,
+}: AuthScreenProps) {
   const { branding, featureFlags } = globalConfig;
   const openRegistration = featureFlags.openRegistration !== false;
+  const sortedNovedades = useMemo(
+    () => sortNovedadesDesc(novedades),
+    [novedades]
+  );
 
   const [step, setStep] = useState<AuthStep>('login');
   const [busy, setBusy] = useState(false);
@@ -470,7 +482,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
               />
               <div>
                 <dt className="text-sm font-semibold text-white">
-                  Motor normativo y fichas técnicas con IA
+                  Motor normativo y fichas técnicas oficiales
                 </dt>
                 <dd className="mt-0.5 text-xs text-slate-300">
                   Analiza pliegos autonómicos en PDF, importa listados de platos con escandallos automáticos y exporta con tu plantilla.
@@ -493,6 +505,54 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
               </div>
             </div>
           </dl>
+
+          {sortedNovedades.length > 0 && (
+            <div
+              data-testid="login-novedades-section"
+              className="mt-8 max-w-md border-t border-white/15 pt-6"
+            >
+              <div className="flex items-center gap-2">
+                <Megaphone
+                  className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+                  aria-hidden="true"
+                />
+                <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-emerald-300">
+                  Novedades
+                </h2>
+              </div>
+
+              <ul className="mt-3.5 max-h-56 space-y-2.5 overflow-y-auto pr-1">
+                {sortedNovedades.slice(0, 6).map((item) => (
+                  <li
+                    key={item.id}
+                    data-testid="login-novedad-item"
+                    className="rounded-lg border border-white/10 bg-white/[0.06] px-3.5 py-2.5"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      {item.titulo ? (
+                        <p className="text-xs font-semibold text-white">
+                          {item.titulo}
+                        </p>
+                      ) : (
+                        <span className="sr-only">Novedad</span>
+                      )}
+                      <time
+                        dateTime={item.created_at}
+                        className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-emerald-300/90"
+                      >
+                        {formatNovedadDate(item.created_at)}
+                      </time>
+                    </div>
+                    <p
+                      className={`${item.titulo ? 'mt-1' : 'mt-0.5'} whitespace-pre-line text-xs leading-relaxed text-slate-200`}
+                    >
+                      {item.texto}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         <p className="relative z-10 mt-10 text-xs text-slate-400">
@@ -598,7 +658,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                     Accede a tu espacio {branding.platformName}
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    Introduce tu usuario o correo electrónico y contraseña para abrir tus colegios y menús.
+                    Introduce tus credenciales para abrir tus colegios y menús.
                   </p>
                 </div>
 
@@ -607,7 +667,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                     htmlFor="login-email"
                     className="mb-1 block text-xs font-semibold text-slate-700"
                   >
-                    Usuario o correo electrónico
+                    Usuario
                   </label>
                   <div className="relative">
                     <User
@@ -621,7 +681,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                       autoComplete="username"
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
-                      placeholder="Ej. CEIPTincer o usuario@centro.es"
+                      placeholder="Usuario"
                       className="w-full rounded-md border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
                     />
                   </div>
@@ -660,7 +720,7 @@ export function AuthScreen({ globalConfig, onAuthenticated }: AuthScreenProps) {
                       autoComplete="current-password"
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
-                      placeholder="Introduce tu contraseña"
+                      placeholder="Contraseña"
                       className="w-full rounded-md border border-slate-300 bg-white py-2.5 pl-9 pr-10 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
                     />
                     <button

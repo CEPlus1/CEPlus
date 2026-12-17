@@ -3,6 +3,7 @@ import {
   Info,
   LifeBuoy,
   Lock,
+  Megaphone,
   Menu,
   RefreshCw,
   Settings,
@@ -43,6 +44,9 @@ import {
   CLOUD_SYNC_DEBOUNCE_MS,
   CloudSyncResult,
   createDebouncedCloudSaver,
+  extractCloudRowEmail,
+  extractCloudRowSchoolMeta,
+  isOwnCloudDirectoryRow,
   loadCloudUserAppState,
   saveCloudUserAppState,
 } from './services/cloudStorageService';
@@ -66,9 +70,16 @@ import {
   syncUserIntoGlobalConfig,
 } from './services/globalConfigService';
 import {
+  deleteNovedad,
+  loadLocalNovedades,
+  loadNovedades,
+  publishNovedad,
+} from './services/novedadesService';
+import {
   AppStateData,
   ArchivedDeliveryNote,
   AuthUser,
+  CloudUserDataDirectoryRow,
   DayMenu,
   DayOfWeek,
   DeliveryNoteData,
@@ -88,6 +99,7 @@ import {
   NormativeDocumentRecord,
   NormativeHygieneGuideline,
   NormativeProfileId,
+  NovedadItem,
   Recipe,
   RegulatoryRule,
   School,
@@ -104,6 +116,7 @@ import {
   createAuditEntry,
 } from './utils/audit';
 import { SchoolInitialMenuImportPayload } from './utils/schoolInitialMenuImport';
+import { formatSecondWithSideDish } from './utils/sideDishUtils';
 import {
   CalendarWeekInfo,
   formatDateKey,
@@ -143,9 +156,17 @@ import {
   stripEmployeesFromPersistedAppState,
 } from './utils/rgpdPrivacy';
 import {
+  dismissNovedadId,
+  getActiveBannerNovedad,
+  getRemainingBannerMs,
+  loadDismissedNovedadIds,
+  sortNovedadesDesc,
+} from './utils/novedadesUtils';
+import {
   createEmptyUserState,
   getUserDatabaseKey,
   loadDemoDataForUser,
+  normalizeIsolatedUserState,
   saveUserAppState,
 } from './utils/storage';
 
@@ -164,6 +185,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
 const SLOT_LABELS: Record<keyof DayMenu, string> = {
   primeroId: 'Primer plato',
   segundoId: 'Segundo plato',
+  guarnicionId: 'Guarnición',
   postreId: 'Postre',
 };
 
@@ -223,6 +245,96 @@ export default function App() {
   const [schoolModalSignal, setSchoolModalSignal] = useState<number>(0);
   const [editActiveSchoolSignal, setEditActiveSchoolSignal] = useState<number>(0);
   const [bulkImportSignal, setBulkImportSignal] = useState<number>(0);
+  const [remoteDirectoryCount, setRemoteDirectoryCount] = useState<number | null>(null);
+
+  // Novedades globales (public.novedades en Supabase + respaldo local) y banner temporal de 48h
+  const [novedades, setNovedades] = useState<NovedadItem[]>(() =>
+    loadLocalNovedades()
+  );
+  const [dismissedNovedadIds, setDismissedNovedadIds] = useState<string[]>(() =>
+    loadDismissedNovedadIds()
+  );
+  const [novedadNowMs, setNovedadNowMs] = useState<number>(() => Date.now());
+
+  const activeNovedadBanner = useMemo(
+    () => getActiveBannerNovedad(novedades, dismissedNovedadIds, novedadNowMs),
+    [novedades, dismissedNovedadIds, novedadNowMs]
+  );
+
+  // Cargar novedades desde Supabase al arrancar y cuando cambia la sesión
+  useEffect(() => {
+    let active = true;
+    void loadNovedades().then((res) => {
+      if (!active) return;
+      setNovedades(res.items);
+      setNovedadNowMs(Date.now());
+    });
+    return () => {
+      active = false;
+    };
+  }, [authUser?.id]);
+
+  // Ocultar automáticamente el banner cuando se cumplan exactamente las 48 horas
+  useEffect(() => {
+    if (!activeNovedadBanner) return;
+    const remainingMs = getRemainingBannerMs(activeNovedadBanner, Date.now());
+    if (remainingMs <= 0) {
+      setNovedadNowMs(Date.now());
+      return;
+    }
+    const timeoutId = window.setTimeout(
+      () => setNovedadNowMs(Date.now()),
+      Math.min(remainingMs + 250, 2_147_483_647)
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [activeNovedadBanner]);
+
+  const handleRefreshNovedades = async () => {
+    const res = await loadNovedades();
+    setNovedades(res.items);
+    setNovedadNowMs(Date.now());
+  };
+
+  const handlePublishNovedad = async (payload: {
+    titulo?: string;
+    texto: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (authUser?.role !== 'admin') {
+      return { ok: false, error: 'Solo el Superadministrador puede publicar novedades.' };
+    }
+    const res = await publishNovedad(payload);
+    if (!res.ok || !res.item) {
+      return { ok: false, error: res.error || 'No se pudo publicar la novedad.' };
+    }
+    setNovedades((prev) =>
+      sortNovedadesDesc([
+        res.item!,
+        ...prev.filter((item) => item.id !== res.item!.id),
+      ])
+    );
+    setNovedadNowMs(Date.now());
+    return { ok: true };
+  };
+
+  const handleDeleteNovedad = async (
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (authUser?.role !== 'admin') {
+      return { ok: false, error: 'Solo el Superadministrador puede eliminar novedades.' };
+    }
+    const res = await deleteNovedad(id);
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'No se pudo eliminar la novedad.' };
+    }
+    setNovedades((prev) => prev.filter((item) => item.id !== id));
+    setNovedadNowMs(Date.now());
+    return { ok: true };
+  };
+
+  const handleDismissNovedadBanner = (id: string) => {
+    const next = dismissNovedadId(id);
+    setDismissedNovedadIds(next);
+  };
 
   // Sincronizador en la nube con debounce de 1 segundo + caché local inmediata + notificación de errores
   const handleCloudSyncResultRef = useRef<(res: CloudSyncResult) => void>(() => {});
@@ -453,7 +565,9 @@ export default function App() {
     const stateToPersist = isForeignSupport
       ? mergeStateWithStoredOwnerEmployees(effectiveOwnerId, state)
       : state;
-    const effectiveOwnerEmail = supportSession?.targetUserEmail ?? authUser.email;
+    const effectiveOwnerEmail = supportSession
+      ? supportSession.targetUserEmail
+      : authUser.email;
     const activeSchoolForSync =
       state.schools.find((s) => s.id === state.activeSchoolId) ??
       state.schools[0];
@@ -462,7 +576,9 @@ export default function App() {
       userEmail: effectiveOwnerEmail,
       fallbackSchoolName:
         activeSchoolForSync?.name ??
-        (isForeignSupport ? undefined : authUser.initialSchoolName),
+        (isForeignSupport
+          ? supportSession?.targetSchoolName
+          : authUser.initialSchoolName),
       isSupportMode: isForeignSupport,
     });
 
@@ -553,8 +669,9 @@ export default function App() {
       const stateToPersist = isForeignSupport
         ? mergeStateWithStoredOwnerEmployees(effectiveOwnerId, state)
         : state;
-      const effectiveOwnerEmail =
-        supportSession?.targetUserEmail ?? authUser.email;
+      const effectiveOwnerEmail = supportSession
+        ? supportSession.targetUserEmail
+        : authUser.email;
       const activeSchoolForSync =
         state.schools.find((s) => s.id === state.activeSchoolId) ??
         state.schools[0];
@@ -566,7 +683,9 @@ export default function App() {
           userEmail: effectiveOwnerEmail,
           fallbackSchoolName:
             activeSchoolForSync?.name ??
-            (isForeignSupport ? undefined : authUser.initialSchoolName),
+            (isForeignSupport
+              ? supportSession?.targetSchoolName
+              : authUser.initialSchoolName),
           isSupportMode: isForeignSupport,
         }
       );
@@ -633,6 +752,7 @@ export default function App() {
       for (const d of Object.values(school.menusByDate)) {
         if (d.primeroId) set.add(d.primeroId);
         if (d.segundoId) set.add(d.segundoId);
+        if (d.guarnicionId) set.add(d.guarnicionId);
         if (d.postreId) set.add(d.postreId);
       }
     }
@@ -1955,9 +2075,10 @@ export default function App() {
       const currentDay: DayMenu = school.menusByDate[dateKey] ?? {
         primeroId: null,
         segundoId: null,
+        guarnicionId: null,
         postreId: null,
       };
-      const prevRecipeId = currentDay[slot];
+      const prevRecipeId = currentDay[slot] ?? null;
       if (prevRecipeId === recipeId) return school;
 
       const effectiveRecipes =
@@ -1967,10 +2088,14 @@ export default function App() {
       const recipesMap = new Map(effectiveRecipes.map((r) => [r.id, r.name]));
       const prevName = prevRecipeId
         ? recipesMap.get(prevRecipeId) ?? 'Sin asignar'
-        : 'Sin asignar';
+        : slot === 'guarnicionId'
+          ? 'Sin guarnición'
+          : 'Sin asignar';
       const nextName = recipeId
         ? recipesMap.get(recipeId) ?? 'Sin asignar'
-        : 'Sin asignar';
+        : slot === 'guarnicionId'
+          ? 'Sin guarnición'
+          : 'Sin asignar';
 
       const nextDay: DayMenu = {
         ...currentDay,
@@ -1978,7 +2103,12 @@ export default function App() {
       };
 
       const nextMenusByDate = { ...school.menusByDate };
-      if (!nextDay.primeroId && !nextDay.segundoId && !nextDay.postreId) {
+      if (
+        !nextDay.primeroId &&
+        !nextDay.segundoId &&
+        !nextDay.guarnicionId &&
+        !nextDay.postreId
+      ) {
         delete nextMenusByDate[dateKey];
       } else {
         nextMenusByDate[dateKey] = nextDay;
@@ -2012,6 +2142,7 @@ export default function App() {
       const hadMenu = Boolean(
         school.menusByDate[dateKey]?.primeroId ||
           school.menusByDate[dateKey]?.segundoId ||
+          school.menusByDate[dateKey]?.guarnicionId ||
           school.menusByDate[dateKey]?.postreId
       );
 
@@ -2199,7 +2330,12 @@ export default function App() {
         }
         const d = result.week.days[dayInfo.dayOfWeek];
         nextMenusByDate[dayInfo.dateKey] = { ...d };
-        return `${dayInfo.shortDateLabel}: ${recipesMap.get(d.primeroId ?? '') ?? '—'} / ${recipesMap.get(d.segundoId ?? '') ?? '—'} / ${recipesMap.get(d.postreId ?? '') ?? '—'}`;
+        const secondDisplay =
+          formatSecondWithSideDish(
+            recipesMap.get(d.segundoId ?? ''),
+            recipesMap.get(d.guarnicionId ?? '')
+          ) || '—';
+        return `${dayInfo.shortDateLabel}: ${recipesMap.get(d.primeroId ?? '') ?? '—'} / ${secondDisplay} / ${recipesMap.get(d.postreId ?? '') ?? '—'}`;
       });
 
       const antiRepNote = result.antiRepetition?.hadRecentHistory
@@ -2622,6 +2758,7 @@ export default function App() {
       targetUserName: targetUser.fullName,
       targetUserEmail: targetUser.email,
       targetSchoolId: chosenSchoolId,
+      targetSchoolName: chosenSchoolName,
     });
     setState(hydratedTarget);
     setActiveModule('planner');
@@ -2630,6 +2767,91 @@ export default function App() {
       action: 'update',
       entityName: `Modo Soporte Remoto · ${chosenSchoolName}`,
       summary: `Superadministrador entró en modo soporte remoto en «${chosenSchoolName}» (${targetUser.email}) con bloqueo RGPD de Empleados activo.`,
+    });
+  };
+
+  const handleEnterRemoteCloudRow = async (row: CloudUserDataDirectoryRow) => {
+    if (authUser?.role !== 'admin') return;
+
+    // Si el Superadmin selecciona su propia fila, salir de soporte si estaba activo y volver a su espacio
+    if (isOwnCloudDirectoryRow(row, authUser)) {
+      if (supportSession) {
+        await handleExitSupportMode();
+      }
+      setActiveModule('planner');
+      return;
+    }
+
+    // Asegurar que cualquier cambio pendiente en el espacio anterior se guarde antes de cambiar de cuenta
+    await cloudSaverRef.current.flush();
+
+    if (!supportSession && state) {
+      adminOwnStateRef.current = state;
+      adminOwnEmployeesRef.current = employeesBySchool;
+      supportReturnModuleRef.current = 'schools';
+    }
+
+    const resolvedEmail = extractCloudRowEmail(row);
+    const meta = extractCloudRowSchoolMeta(row);
+
+    const targetAuthUser: AuthUser = {
+      id: row.user_id,
+      fullName: meta.hasConfiguredSchool
+        ? meta.schoolName
+        : resolvedEmail || 'Centro escolar',
+      email: resolvedEmail,
+      role: 'user',
+      verified: true,
+      active: true,
+      createdAt: row.updated_at || new Date().toISOString(),
+      initialSchoolName: meta.hasConfiguredSchool ? meta.schoolName : undefined,
+    };
+
+    // Cargar directamente el contenido completo de la columna `data` de Supabase
+    // aplicando el filtrado RGPD estricto de Empleados
+    const normalizedTarget = normalizeIsolatedUserState(row.data, targetAuthUser);
+    const targetWorkspace = stripEmployeesForRemoteSupport(normalizedTarget);
+
+    const chosenSchoolId =
+      (meta.activeSchoolId &&
+      targetWorkspace.schools.some((s) => s.id === meta.activeSchoolId)
+        ? meta.activeSchoolId
+        : targetWorkspace.activeSchoolId) ||
+      targetWorkspace.schools[0]?.id ||
+      '';
+
+    const chosenSchoolName =
+      targetWorkspace.schools.find((s) => s.id === chosenSchoolId)?.name ||
+      (meta.hasConfiguredSchool ? meta.schoolName : '') ||
+      resolvedEmail ||
+      row.user_id;
+
+    const hydratedTarget: AppStateData = {
+      ...targetWorkspace,
+      activeSchoolId: chosenSchoolId,
+      deliveryNotesArchive: Array.isArray(targetWorkspace.deliveryNotesArchive)
+        ? targetWorkspace.deliveryNotesArchive
+        : [],
+    };
+
+    hydratedUserIdRef.current = row.user_id;
+    skipNextSyncRef.current = true;
+    setEmployeesBySchool({});
+    setSupportSession({
+      targetUserId: row.user_id,
+      targetUserName: chosenSchoolName,
+      targetUserEmail: resolvedEmail,
+      targetSchoolId: chosenSchoolId,
+      targetSchoolName: chosenSchoolName,
+    });
+    setShowQuickWelcomePanel(false);
+    setState(hydratedTarget);
+    setActiveModule('planner');
+
+    persistGlobalConfig(globalConfigRef.current, {
+      action: 'update',
+      entityName: `Modo Soporte Remoto · ${chosenSchoolName}`,
+      summary: `Superadministrador entró en modo soporte remoto desde Supabase en «${chosenSchoolName}» (${resolvedEmail || row.user_id}) con bloqueo RGPD de Empleados activo.`,
     });
   };
 
@@ -2745,6 +2967,7 @@ export default function App() {
     return (
       <AuthScreen
         globalConfig={globalConfig}
+        novedades={novedades}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -2770,10 +2993,13 @@ export default function App() {
         : INITIAL_RULES
       ).filter((r) => r.enabled).length;
 
-  const globalSchoolsCount = globalConfig.users.reduce(
-    (sum, u) => sum + Math.max(u.schools?.length ?? 0, 1),
-    0
-  );
+  const globalSchoolsCount =
+    remoteDirectoryCount !== null
+      ? remoteDirectoryCount
+      : globalConfig.users.reduce(
+          (sum, u) => sum + Math.max(u.schools?.length ?? 0, 1),
+          0
+        );
 
   const showOnboardingCard = !activeSchool || showQuickWelcomePanel;
 
@@ -2836,6 +3062,8 @@ export default function App() {
         lastSyncedAt={lastSyncedAt}
         cloudSyncError={cloudSyncError}
         onManualCloudSync={() => void handleManualCloudSync()}
+        activeNovedadBanner={activeNovedadBanner}
+        onDismissNovedadBanner={handleDismissNovedadBanner}
         counts={{
           schools: state.schools.length,
           globalSchools: globalSchoolsCount,
@@ -2848,6 +3076,35 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {/* Banner temporal de novedades (48h) en móvil/tablet encima de la cabecera */}
+        {activeNovedadBanner && (
+          <div
+            data-testid="mobile-novedad-banner"
+            role="status"
+            className="no-print flex items-start gap-2 border-b border-emerald-200/80 bg-emerald-50/90 px-4 py-2 text-xs leading-snug text-emerald-950 lg:hidden"
+          >
+            <Megaphone
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold text-emerald-900">
+                {activeNovedadBanner.titulo ? `${activeNovedadBanner.titulo}: ` : 'Novedad: '}
+              </span>
+              <span className="text-emerald-950/90">
+                {activeNovedadBanner.texto}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleDismissNovedadBanner(activeNovedadBanner.id)}
+              aria-label="Cerrar aviso de novedad"
+              className="shrink-0 rounded p-0.5 text-emerald-800/70 transition-colors hover:bg-emerald-100 hover:text-emerald-950"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {/* Banner fijo superior de Modo Soporte Remoto */}
         {supportSession && (
           <div
@@ -2861,16 +3118,20 @@ export default function App() {
                 aria-hidden="true"
               />
               <span className="font-bold">
-                Modo Soporte Remoto: editando{' '}
-                {activeSchool?.name || supportSession.targetUserName}
-              </span>
-              <span className="text-amber-900/90 truncate">
-                ({supportSession.targetUserName} · {supportSession.targetUserEmail})
+                Modo soporte remoto:{' '}
+                {[
+                  supportSession.targetUserEmail,
+                  activeSchool?.name ||
+                    supportSession.targetSchoolName ||
+                    supportSession.targetUserName,
+                ]
+                  .filter(Boolean)
+                  .join(' / ')}
               </span>
               {isForeignSupportMode && (
                 <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
                   <Lock className="h-3 w-3" aria-hidden="true" />
-                  RGPD: Empleados restringido
+                  RGPD: Empleados bloqueado
                 </span>
               )}
             </div>
@@ -2880,7 +3141,7 @@ export default function App() {
               onClick={() => void handleExitSupportMode()}
               className="inline-flex items-center gap-1.5 rounded-md bg-amber-950 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-900 whitespace-nowrap shrink-0"
             >
-              Salir del modo soporte
+              Volver a mi cuenta
             </button>
           </div>
         )}
@@ -3011,13 +3272,11 @@ export default function App() {
               autoOpenModalSignal={schoolModalSignal}
               openEditActiveSchoolSignal={editActiveSchoolSignal}
               currentAuthUser={authUser}
-              globalUsers={globalConfig.users}
               supportSession={supportSession}
               onSelectSchool={handleSelectSchool}
-              onEnterSupportMode={(u, schoolId) =>
-                void handleEnterSupportMode(u, schoolId)
-              }
+              onEnterRemoteCloudRow={(row) => void handleEnterRemoteCloudRow(row)}
               onExitSupportMode={() => void handleExitSupportMode()}
+              onCloudDirectoryCountChange={setRemoteDirectoryCount}
               onSaveSchool={handleSaveSchool}
               onDeleteSchool={handleDeleteSchool}
               onCloneCatalogForSchool={handleCloneCatalogForSchool}
@@ -3057,7 +3316,7 @@ export default function App() {
                     onClick={() => void handleExitSupportMode()}
                     className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    Salir del modo soporte
+                    Volver a mi cuenta
                   </button>
                 </div>
               </section>
@@ -3175,6 +3434,10 @@ export default function App() {
             <AdminPanelView
               authUser={authUser}
               globalConfig={globalConfig}
+              novedades={novedades}
+              onPublishNovedad={handlePublishNovedad}
+              onDeleteNovedad={handleDeleteNovedad}
+              onRefreshNovedades={handleRefreshNovedades}
               onToggleUserActive={handleToggleUserActive}
               onToggleUserRole={handleToggleUserRole}
               onResetUserPassword={handleResetUserPassword}

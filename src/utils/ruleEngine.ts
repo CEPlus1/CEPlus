@@ -20,6 +20,10 @@ import {
   formatEuro,
   formatNumber,
 } from './calculations';
+import {
+  classifySideDishKind,
+  isVegetableOrSaladSideDish,
+} from './sideDishUtils';
 
 export interface IncompleteDayAlert {
   day: DayOfWeek;
@@ -272,10 +276,13 @@ export function isProcessedMeatRecipe(
 function getDayRecipes(
   dayMenu: DayMenu,
   recipesMap: Map<string, Recipe>
-): { primero?: Recipe; segundo?: Recipe; postre?: Recipe } {
+): { primero?: Recipe; segundo?: Recipe; guarnicion?: Recipe; postre?: Recipe } {
   return {
     primero: dayMenu.primeroId ? recipesMap.get(dayMenu.primeroId) : undefined,
     segundo: dayMenu.segundoId ? recipesMap.get(dayMenu.segundoId) : undefined,
+    guarnicion: dayMenu.guarnicionId
+      ? recipesMap.get(dayMenu.guarnicionId)
+      : undefined,
     postre: dayMenu.postreId ? recipesMap.get(dayMenu.postreId) : undefined,
   };
 }
@@ -390,7 +397,10 @@ export function validateWeekMenu(
         let count = 0;
 
         for (const id of activeDayIds) {
-          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
+          const { primero, segundo, guarnicion } = getDayRecipes(
+            week.days[id],
+            recipesMap
+          );
           if (scope === 'Primero') {
             if (primero && targets.includes(primero.mainGroup)) {
               matchedDays.push(id);
@@ -401,10 +411,16 @@ export function validateWeekMenu(
               matchedDays.push(id);
               count += 1;
             }
+          } else if (scope === 'Guarnición') {
+            if (guarnicion && targets.includes(guarnicion.mainGroup)) {
+              matchedDays.push(id);
+              count += 1;
+            }
           } else if (scope === 'Ambos') {
             let dayHits = 0;
             if (primero && targets.includes(primero.mainGroup)) dayHits += 1;
             if (segundo && targets.includes(segundo.mainGroup)) dayHits += 1;
+            if (guarnicion && targets.includes(guarnicion.mainGroup)) dayHits += 1;
             if (dayHits > 0) {
               matchedDays.push(id);
               count += dayHits;
@@ -412,7 +428,8 @@ export function validateWeekMenu(
           } else {
             const dayHasGroup =
               (primero && targets.includes(primero.mainGroup)) ||
-              (segundo && targets.includes(segundo.mainGroup));
+              (segundo && targets.includes(segundo.mainGroup)) ||
+              (guarnicion && targets.includes(guarnicion.mainGroup));
             if (dayHasGroup) {
               matchedDays.push(id);
               count += 1;
@@ -437,9 +454,11 @@ export function validateWeekMenu(
             ? ' en 1.er plato'
             : scope === 'Segundo'
               ? ' en 2.º plato'
-              : scope === 'Ambos'
-                ? ' entre 1.º y 2.º plato'
-                : '';
+              : scope === 'Guarnición'
+                ? ' en guarnición'
+                : scope === 'Ambos'
+                  ? ' entre 1.º, 2.º y guarnición'
+                  : '';
 
         const targetLabel = formatRange(effectiveMin, maxVal, unitSuffix);
         let message = `Cumple: ${count} ${count === 1 ? 'ración' : 'raciones'}${scopeDesc} en ${schoolDaysCount} días lectivos.`;
@@ -559,9 +578,12 @@ export function validateWeekMenu(
         const matchedDays: DayOfWeek[] = [];
 
         for (const id of activeDayIds) {
-          const { primero, segundo, postre } = getDayRecipes(week.days[id], recipesMap);
-          const dishes = [primero, segundo, postre].filter((d): d is Recipe =>
-            Boolean(d)
+          const { primero, segundo, guarnicion, postre } = getDayRecipes(
+            week.days[id],
+            recipesMap
+          );
+          const dishes = [primero, segundo, guarnicion, postre].filter(
+            (d): d is Recipe => Boolean(d)
           );
           if (dishes.some((d) => d.technique === tech)) {
             matchedDays.push(id);
@@ -823,13 +845,20 @@ export function validateWeekMenu(
         const failingDays: DayOfWeek[] = [];
 
         for (const id of activeDayIds) {
-          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
+          const { primero, segundo, guarnicion } = getDayRecipes(
+            week.days[id],
+            recipesMap
+          );
           const firstHasVeg = primero
             ? recipeHasNonStarchyVegetables(primero, ingredientsMap)
             : false;
-          const secondHasVeg = segundo
-            ? recipeHasNonStarchyVegetables(segundo, ingredientsMap)
-            : false;
+          const secondHasVeg =
+            (segundo
+              ? recipeHasNonStarchyVegetables(segundo, ingredientsMap)
+              : false) ||
+            (guarnicion
+              ? recipeHasNonStarchyVegetables(guarnicion, ingredientsMap)
+              : false);
 
           if (firstHasVeg && secondHasVeg) {
             compliantDays.push(id);
@@ -837,7 +866,7 @@ export function validateWeekMenu(
             failingDays.push(id);
             const missingSlots =
               !firstHasVeg && !secondHasVeg
-                ? '1.º y 2.º'
+                ? '1.º y 2.º/guarnición'
                 : !firstHasVeg
                   ? '1.º'
                   : '2.º/guarnición';
@@ -857,7 +886,7 @@ export function validateWeekMenu(
           actualLabel: `${compliantDays.length} / ${schoolDaysCount} días`,
           targetLabel: `${requiredDays} días/sem (2 aportes)`,
           message: pass
-            ? `Cumple: verduras y hortalizas presentes en 1.º y 2.º plato los ${compliantDays.length} días lectivos.`
+            ? `Cumple: verduras y hortalizas presentes en 1.º y 2.º plato/guarnición los ${compliantDays.length} días lectivos.`
             : `Faltan verduras diarias (mín. 2 aportes/día): ${missingDetails.slice(0, 3).join(', ')}${missingDetails.length > 3 ? ` y ${missingDetails.length - 3} más` : ''}.`,
           failingDays: pass ? [] : failingDays,
         };
@@ -869,8 +898,16 @@ export function validateWeekMenu(
         const matchedDays: DayOfWeek[] = [];
 
         for (const id of activeDayIds) {
-          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
-          const candidate = scope === 'Segundo' ? segundo : primero;
+          const { primero, segundo, guarnicion } = getDayRecipes(
+            week.days[id],
+            recipesMap
+          );
+          const candidate =
+            scope === 'Guarnición'
+              ? guarnicion
+              : scope === 'Segundo'
+                ? segundo
+                : primero;
           if (
             candidate &&
             classifyRecipeCarbBase(candidate, ingredientsMap) === targetCarb
@@ -889,17 +926,23 @@ export function validateWeekMenu(
         const pass = !failsMin && !failsMax;
 
         const carbLabel = CARB_LABELS[targetCarb];
+        const scopeLabel =
+          scope === 'Guarnición'
+            ? 'guarnición'
+            : scope === 'Segundo'
+              ? '2.º plato'
+              : '1.er plato';
         const targetLabel = formatRange(effectiveMin, maxVal, 'rac./sem');
         let failingDays: DayOfWeek[] = [];
-        let message = `Cumple: ${count} ${count === 1 ? 'ración' : 'raciones'} semanal de ${carbLabel.toLowerCase()} en ${scope === 'Segundo' ? '2.º' : '1.er'} plato.`;
+        let message = `Cumple: ${count} ${count === 1 ? 'ración' : 'raciones'} semanal de ${carbLabel.toLowerCase()} en ${scopeLabel}.`;
 
         if (failsMin) {
           const freeDays = activeDayIds.filter((d) => !matchedDays.includes(d));
           failingDays = freeDays;
-          message = `Falta ${carbLabel.toLowerCase()} en 1.er plato (${count}/${effectiveMin} semanal). Incluye una receta con base de ${carbLabel.toLowerCase()}.`;
+          message = `Falta ${carbLabel.toLowerCase()} en ${scopeLabel} (${count}/${effectiveMin} semanal). Incluye una receta con base de ${carbLabel.toLowerCase()}.`;
         } else if (failsMax) {
           failingDays = matchedDays.slice(maxVal);
-          message = `Excede la frecuencia semanal de ${carbLabel.toLowerCase()} (${count}/${maxVal}). Sustituye en ${failingDays
+          message = `Excede la frecuencia semanal de ${carbLabel.toLowerCase()} en ${scopeLabel} (${count}/${maxVal}). Sustituye en ${failingDays
             .map((d) => DAY_LABELS[d])
             .join(', ')}.`;
         }
@@ -920,9 +963,12 @@ export function validateWeekMenu(
         const offendingNames: string[] = [];
 
         for (const id of activeDayIds) {
-          const { primero, segundo, postre } = getDayRecipes(week.days[id], recipesMap);
-          const dishes = [primero, segundo, postre].filter((d): d is Recipe =>
-            Boolean(d)
+          const { primero, segundo, guarnicion, postre } = getDayRecipes(
+            week.days[id],
+            recipesMap
+          );
+          const dishes = [primero, segundo, guarnicion, postre].filter(
+            (d): d is Recipe => Boolean(d)
           );
           const hit = dishes.find((d) => isProcessedMeatRecipe(d, ingredientsMap));
           if (hit) {
@@ -951,13 +997,30 @@ export function validateWeekMenu(
         const failingDays: DayOfWeek[] = [];
 
         for (const id of activeDayIds) {
-          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
-          if (!primero || !segundo) continue;
+          const { primero, segundo, guarnicion } = getDayRecipes(
+            week.days[id],
+            recipesMap
+          );
+          if (!primero && !segundo) continue;
 
-          const pProtein = classifyRecipeProteinFamily(primero, ingredientsMap);
-          const sProtein = classifyRecipeProteinFamily(segundo, ingredientsMap);
-          const pCarb = classifyRecipeCarbBase(primero, ingredientsMap);
-          const sCarb = classifyRecipeCarbBase(segundo, ingredientsMap);
+          const pProtein = primero
+            ? classifyRecipeProteinFamily(primero, ingredientsMap)
+            : null;
+          const sProtein = segundo
+            ? classifyRecipeProteinFamily(segundo, ingredientsMap)
+            : null;
+          const gProtein = guarnicion
+            ? classifyRecipeProteinFamily(guarnicion, ingredientsMap)
+            : null;
+          const pCarb = primero
+            ? classifyRecipeCarbBase(primero, ingredientsMap)
+            : null;
+          const sCarb = segundo
+            ? classifyRecipeCarbBase(segundo, ingredientsMap)
+            : null;
+          const gCarb = guarnicion
+            ? classifyRecipeCarbBase(guarnicion, ingredientsMap)
+            : null;
 
           const dayProblems: string[] = [];
           if (pProtein && sProtein) {
@@ -973,12 +1036,26 @@ export function validateWeekMenu(
           if (pCarb && sCarb && pCarb === sCarb) {
             dayProblems.push(`hidrato (${CARB_LABELS[pCarb]})`);
           }
+          if (gCarb && pCarb && gCarb === pCarb) {
+            dayProblems.push(`hidrato en guarnición (${CARB_LABELS[gCarb]})`);
+          } else if (gCarb && sCarb && gCarb === sCarb) {
+            dayProblems.push(`hidrato en guarnición (${CARB_LABELS[gCarb]})`);
+          }
+          if (
+            gProtein &&
+            ((pProtein && gProtein === pProtein) ||
+              (sProtein && gProtein === sProtein))
+          ) {
+            dayProblems.push(
+              `proteína en guarnición (${PROTEIN_LABELS[gProtein]})`
+            );
+          }
 
           if (dayProblems.length > 0) {
             failingDays.push(id);
             conflicts.push({
               day: id,
-              reason: `${DAY_LABELS[id]}: repite ${dayProblems.join(' y ')} en 1.º y 2.º`,
+              reason: `${DAY_LABELS[id]}: repite ${dayProblems.join(' y ')} en el mismo menú`,
             });
           }
         }
@@ -990,7 +1067,7 @@ export function validateWeekMenu(
           actualLabel: pass ? '0 duplicidades' : `${conflicts.length} día(s)`,
           targetLabel: '0 duplicidades/día',
           message: pass
-            ? 'Cumple: ningún día repite grupo proteico ni hidrato entre 1.er y 2.º plato.'
+            ? 'Cumple: ningún día repite grupo proteico ni hidrato entre 1.er plato, 2.º plato y guarnición.'
             : conflicts.map((c) => c.reason).join(' · '),
           failingDays,
         };
@@ -1074,6 +1151,7 @@ export interface RecipeHistoryAnalysis {
     dateKey: string | null;
     primeroId: string | null;
     segundoId: string | null;
+    guarnicionId: string | null;
     postreId: string | null;
   };
   /** Número de días con historial analizados dentro de la ventana de 6 semanas */
@@ -1130,6 +1208,7 @@ export function analyzeRecentMenuHistory(
         dateKey: null,
         primeroId: null,
         segundoId: null,
+        guarnicionId: null,
         postreId: null,
       },
       analyzedDaysIn6Weeks,
@@ -1147,6 +1226,7 @@ export function analyzeRecentMenuHistory(
         dateKey: null,
         primeroId: null,
         segundoId: null,
+        guarnicionId: null,
         postreId: null,
       },
       analyzedDaysIn6Weeks,
@@ -1162,7 +1242,10 @@ export function analyzeRecentMenuHistory(
     .filter(([dateKey, dayMenu]) => {
       if (!dayMenu || holidays[dateKey]) return false;
       const hasAny = Boolean(
-        dayMenu.primeroId || dayMenu.segundoId || dayMenu.postreId
+        dayMenu.primeroId ||
+          dayMenu.segundoId ||
+          dayMenu.guarnicionId ||
+          dayMenu.postreId
       );
       if (!hasAny) return false;
       const utc = parseIsoDateToUtcMs(dateKey);
@@ -1186,9 +1269,12 @@ export function analyzeRecentMenuHistory(
       prevServiceMenu = dayMenu;
     }
 
-    const recipeIds = [dayMenu.primeroId, dayMenu.segundoId, dayMenu.postreId].filter(
-      (id): id is string => Boolean(id)
-    );
+    const recipeIds = [
+      dayMenu.primeroId,
+      dayMenu.segundoId,
+      dayMenu.guarnicionId,
+      dayMenu.postreId,
+    ].filter((id): id is string => Boolean(id));
     for (const id of recipeIds) {
       const existingDate = lastServedDateByRecipeId.get(id);
       if (!existingDate || dateKey > existingDate) {
@@ -1213,6 +1299,7 @@ export function analyzeRecentMenuHistory(
       dateKey: prevServiceDateKey,
       primeroId: prevServiceMenu?.primeroId ?? null,
       segundoId: prevServiceMenu?.segundoId ?? null,
+      guarnicionId: prevServiceMenu?.guarnicionId ?? null,
       postreId: prevServiceMenu?.postreId ?? null,
     },
     analyzedDaysIn6Weeks,
@@ -1260,6 +1347,7 @@ export function generateViableWeekMenu(
 } {
   const primeros = recipes.filter((r) => r.course === 'Primero');
   const segundos = recipes.filter((r) => r.course === 'Segundo');
+  const guarniciones = recipes.filter((r) => r.course === 'Guarnición');
   const postres = recipes.filter((r) => r.course === 'Postre');
   const holidays = holidayDays ?? {};
   const history = analyzeRecentMenuHistory(historyOptions);
@@ -1268,7 +1356,12 @@ export function generateViableWeekMenu(
     const out = { ...days };
     for (const { id } of DAYS_OF_WEEK) {
       if (holidays[id]) {
-        out[id] = { primeroId: null, segundoId: null, postreId: null };
+        out[id] = {
+          primeroId: null,
+          segundoId: null,
+          guarnicionId: null,
+          postreId: null,
+        };
       }
     }
     return out;
@@ -1290,26 +1383,31 @@ export function generateViableWeekMenu(
           lunes: {
             primeroId: primeros[0]?.id ?? null,
             segundoId: segundos[0]?.id ?? null,
+            guarnicionId: guarniciones[0]?.id ?? null,
             postreId: postres[0]?.id ?? null,
           },
           martes: {
             primeroId: primeros[0]?.id ?? null,
             segundoId: segundos[0]?.id ?? null,
+            guarnicionId: guarniciones[0]?.id ?? null,
             postreId: postres[0]?.id ?? null,
           },
           miercoles: {
             primeroId: primeros[0]?.id ?? null,
             segundoId: segundos[0]?.id ?? null,
+            guarnicionId: guarniciones[0]?.id ?? null,
             postreId: postres[0]?.id ?? null,
           },
           jueves: {
             primeroId: primeros[0]?.id ?? null,
             segundoId: segundos[0]?.id ?? null,
+            guarnicionId: guarniciones[0]?.id ?? null,
             postreId: postres[0]?.id ?? null,
           },
           viernes: {
             primeroId: primeros[0]?.id ?? null,
             segundoId: segundos[0]?.id ?? null,
+            guarnicionId: guarniciones[0]?.id ?? null,
             postreId: postres[0]?.id ?? null,
           },
         }),
@@ -2121,16 +2219,269 @@ export function generateViableWeekMenu(
       }
     }
 
+    // Asignar guarnición gastronómicamente coherente por día (ensaladas/verduras para cumplir
+    // frecuencias vegetales semanales, sin duplicar el hidrato del 1.º/2.º plato ni repetir días seguidos)
+    const gList: Array<string | null> = [null, null, null, null, null];
+    if (guarniciones.length > 0) {
+      const hasProcessedZeroRule = rules.some(
+        (r) => r.enabled && r.kind === 'processed_meat_limit' && (r.max ?? 0) === 0
+      );
+      const hasDailyVegRule = rules.some(
+        (r) => r.enabled && r.kind === 'daily_vegetables'
+      );
+      const fryRule = rules.find(
+        (r) =>
+          r.enabled &&
+          r.kind === 'technique_frequency' &&
+          (r.targetTechnique ?? 'Fritura') === 'Fritura'
+      );
+      const maxFriesAllowed = fryRule?.max ?? 5;
+      const existingFriedDays = activeIndices.filter(
+        (idx) =>
+          pList[idx]?.technique === 'Fritura' ||
+          sList[idx]?.technique === 'Fritura'
+      ).length;
+
+      // Reglas específicas de guarnición (p. ej. mínimo semanal de ensaladas/verduras o máximo de papa/cereal)
+      const sideVegMinRule = rules.find(
+        (r) =>
+          r.enabled &&
+          r.kind === 'group_frequency' &&
+          r.courseScope === 'Guarnición' &&
+          (r.targetGroups ?? []).includes('Verdura')
+      );
+      const targetVegSideCount = Math.min(
+        activeIndices.length,
+        Math.max(
+          sideVegMinRule?.min ?? 0,
+          hasDailyVegRule ? activeIndices.length : Math.min(3, activeIndices.length)
+        )
+      );
+
+      const sideCarbMaxByType = new Map<CarbBaseType, number>();
+      let sideStarchMax = 2;
+      for (const r of rules) {
+        if (!r.enabled || r.courseScope !== 'Guarnición') continue;
+        if (r.kind === 'carb_base_frequency' && r.carbBase && r.max !== undefined) {
+          sideCarbMaxByType.set(r.carbBase, r.max);
+        }
+        if (
+          r.kind === 'group_frequency' &&
+          (r.targetGroups ?? []).includes('Cereal/Patata') &&
+          r.max !== undefined
+        ) {
+          sideStarchMax = Math.min(sideStarchMax, r.max);
+        }
+      }
+
+      const safeGuarniciones = guarniciones.filter((g) => {
+        if (hasProcessedZeroRule && isProcessedMeatRecipe(g, ingredientsMap)) {
+          return false;
+        }
+        return true;
+      });
+      const orderedSideBase =
+        secondaryMode === 'cost'
+          ? [...safeGuarniciones].sort(
+              (a, b) =>
+                (recipeUnitCostMap.get(a.id) ?? 0) -
+                (recipeUnitCostMap.get(b.id) ?? 0)
+            )
+          : secondaryMode === 'sourcing'
+            ? [...safeGuarniciones].sort(
+                (a, b) =>
+                  (recipeSourcingScoreMap.get(b.id) ?? 0) -
+                  (recipeSourcingScoreMap.get(a.id) ?? 0)
+              )
+            : rotate(safeGuarniciones, shift);
+
+      const vegSidePool = orderedSideBase.filter((g) =>
+        isVegetableOrSaladSideDish(g, ingredientsMap)
+      );
+      const nonVegSidePool = orderedSideBase.filter(
+        (g) => !isVegetableOrSaladSideDish(g, ingredientsMap)
+      );
+
+      const sideUseCount = new Map<string, number>();
+      const sideCarbUsedCount = new Map<CarbBaseType, number>();
+      let starchSidesAssigned = 0;
+      let vegSidesAssigned = 0;
+      let friedSidesAssigned = 0;
+      let prevSideId: string | null = history.previousServiceDay.guarnicionId;
+
+      // En iteraciones de coste estricto (si ya hubo intentos con guarnición completa), permitir dejar
+      // sin guarnición los días donde el segundo plato ya incluye su propia verdura/ensalada
+      const omitRedundantSidesForBudget =
+        secondaryMode === 'cost' &&
+        attempt >= 88 &&
+        !sideVegMinRule;
+
+      for (let slotPos = 0; slotPos < activeIndices.length; slotPos++) {
+        const i = activeIndices[slotPos];
+        const dayPrimero = pList[i];
+        const daySegundo = sList[i];
+        if (!dayPrimero || !daySegundo) continue;
+
+        const secondAlreadyHasVeg = recipeHasNonStarchyVegetables(
+          daySegundo,
+          ingredientsMap
+        );
+        const pCarb = classifyRecipeCarbBase(dayPrimero, ingredientsMap);
+        const sCarb = classifyRecipeCarbBase(daySegundo, ingredientsMap);
+        const pProt = classifyRecipeProteinFamily(dayPrimero, ingredientsMap);
+        const sProt = classifyRecipeProteinFamily(daySegundo, ingredientsMap);
+
+        const remainingDaysAfterThis = activeIndices.length - 1 - slotPos;
+        const mustBeVegForRule =
+          (hasDailyVegRule && !secondAlreadyHasVeg) ||
+          vegSidesAssigned + remainingDaysAfterThis < targetVegSideCount;
+
+        if (omitRedundantSidesForBudget && !mustBeVegForRule && secondAlreadyHasVeg) {
+          gList[i] = null;
+          prevSideId = null;
+          continue;
+        }
+
+        const isCoherentSide = (g: Recipe): boolean => {
+          if (
+            g.technique === 'Fritura' &&
+            existingFriedDays + friedSidesAssigned >= maxFriesAllowed
+          ) {
+            return false;
+          }
+          const gCarb = classifyRecipeCarbBase(g, ingredientsMap);
+          if (gCarb && (gCarb === pCarb || gCarb === sCarb)) {
+            return false;
+          }
+          if (gCarb) {
+            const cap = sideCarbMaxByType.get(gCarb);
+            if (cap !== undefined && (sideCarbUsedCount.get(gCarb) ?? 0) >= cap) {
+              return false;
+            }
+          }
+          const gProt = classifyRecipeProteinFamily(g, ingredientsMap);
+          if (gProt && (gProt === pProt || gProt === sProt)) {
+            return false;
+          }
+          const kind = classifySideDishKind(g, ingredientsMap);
+          if (
+            (kind === 'papa_batata' || kind === 'cereal') &&
+            starchSidesAssigned >= sideStarchMax
+          ) {
+            return false;
+          }
+          return true;
+        };
+
+        // Los platos de legumbre, huevo o fritura combinan mucho mejor con ensalada/verduras
+        const preferVegGastronomically =
+          mustBeVegForRule ||
+          daySegundo.mainGroup === 'Legumbre' ||
+          daySegundo.mainGroup === 'Huevo' ||
+          daySegundo.technique === 'Fritura' ||
+          Boolean(sCarb);
+
+        const pickFrom = (pool: Recipe[]): Recipe | undefined => {
+          const valid = pool.filter(isCoherentSide);
+          if (valid.length === 0) return undefined;
+          const sorted = [...valid].sort((a, b) => {
+            const countDiff =
+              (sideUseCount.get(a.id) ?? 0) - (sideUseCount.get(b.id) ?? 0);
+            if (countDiff !== 0) return countDiff;
+            if (secondaryMode === 'cost') {
+              return (
+                (recipeUnitCostMap.get(a.id) ?? 0) -
+                (recipeUnitCostMap.get(b.id) ?? 0)
+              );
+            }
+            return 0;
+          });
+          return sorted.find((r) => r.id !== prevSideId) ?? sorted[0];
+        };
+
+        let chosenSide: Recipe | undefined;
+        if (mustBeVegForRule) {
+          chosenSide = pickFrom(vegSidePool) ?? pickFrom(orderedSideBase);
+        } else if (preferVegGastronomically) {
+          chosenSide = pickFrom(vegSidePool) ?? pickFrom(nonVegSidePool);
+        } else {
+          // Alternar entre guarnición vegetal y papa/batata/arroz en días con carne/pescado
+          const tryStarchFirst =
+            nonVegSidePool.length > 0 &&
+            starchSidesAssigned < sideStarchMax &&
+            (slotPos + shift) % 2 === 1;
+          chosenSide = tryStarchFirst
+            ? pickFrom(nonVegSidePool) ?? pickFrom(vegSidePool)
+            : pickFrom(vegSidePool) ?? pickFrom(nonVegSidePool);
+        }
+
+        if (chosenSide) {
+          gList[i] = chosenSide.id;
+          sideUseCount.set(
+            chosenSide.id,
+            (sideUseCount.get(chosenSide.id) ?? 0) + 1
+          );
+          if (isVegetableOrSaladSideDish(chosenSide, ingredientsMap)) {
+            vegSidesAssigned += 1;
+          } else {
+            const kind = classifySideDishKind(chosenSide, ingredientsMap);
+            if (kind === 'papa_batata' || kind === 'cereal') {
+              starchSidesAssigned += 1;
+            }
+          }
+          const gCarb = classifyRecipeCarbBase(chosenSide, ingredientsMap);
+          if (gCarb) {
+            sideCarbUsedCount.set(
+              gCarb,
+              (sideCarbUsedCount.get(gCarb) ?? 0) + 1
+            );
+          }
+          if (chosenSide.technique === 'Fritura') {
+            friedSidesAssigned += 1;
+          }
+          prevSideId = chosenSide.id;
+        } else {
+          gList[i] = null;
+          prevSideId = null;
+        }
+      }
+    }
+
     const candidateWeek: WeekMenu = {
       weekIndex,
       label: weekLabel,
       holidayDays: holidays,
       days: applyHolidays({
-        lunes: { primeroId: pList[0].id, segundoId: sList[0].id, postreId: dList[0].id },
-        martes: { primeroId: pList[1].id, segundoId: sList[1].id, postreId: dList[1].id },
-        miercoles: { primeroId: pList[2].id, segundoId: sList[2].id, postreId: dList[2].id },
-        jueves: { primeroId: pList[3].id, segundoId: sList[3].id, postreId: dList[3].id },
-        viernes: { primeroId: pList[4].id, segundoId: sList[4].id, postreId: dList[4].id },
+        lunes: {
+          primeroId: pList[0].id,
+          segundoId: sList[0].id,
+          guarnicionId: gList[0],
+          postreId: dList[0].id,
+        },
+        martes: {
+          primeroId: pList[1].id,
+          segundoId: sList[1].id,
+          guarnicionId: gList[1],
+          postreId: dList[1].id,
+        },
+        miercoles: {
+          primeroId: pList[2].id,
+          segundoId: sList[2].id,
+          guarnicionId: gList[2],
+          postreId: dList[2].id,
+        },
+        jueves: {
+          primeroId: pList[3].id,
+          segundoId: sList[3].id,
+          guarnicionId: gList[3],
+          postreId: dList[3].id,
+        },
+        viernes: {
+          primeroId: pList[4].id,
+          segundoId: sList[4].id,
+          guarnicionId: gList[4],
+          postreId: dList[4].id,
+        },
       }),
     };
 

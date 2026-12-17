@@ -45,7 +45,7 @@ export const TEMPLATE_PLACEHOLDERS: TemplatePlaceholderInfo[] = [
   {
     token: '{{tipo_plato}}',
     label: 'Tipo plato',
-    description: 'Primero, Segundo o Postre',
+    description: 'Primero, Segundo, Guarnición o Postre',
   },
   {
     token: '{{grupo_nutricional}}',

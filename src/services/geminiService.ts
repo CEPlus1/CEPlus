@@ -18,6 +18,7 @@ import {
   parseGeminiJsonResponse,
 } from '../utils/geminiJsonUtils';
 import { inferProductType } from '../utils/recipeImportUtils';
+import { isSideDishName, splitMainAndSideDish } from '../utils/sideDishUtils';
 import { sanitizeTemplateHtml } from '../utils/technicalSheetTemplate';
 import { sanitizeMenuTemplateHtml } from '../utils/menuTemplate';
 import {
@@ -65,7 +66,12 @@ const VALID_TECHNIQUES = new Set<CulinaryTechnique>([
   'Crudo',
 ]);
 
-const VALID_COURSES = new Set<CourseType>(['Primero', 'Segundo', 'Postre']);
+const VALID_COURSES = new Set<CourseType>([
+  'Primero',
+  'Segundo',
+  'Guarnición',
+  'Postre',
+]);
 
 function normalizeSeason(raw: unknown): Season {
   const s = String(raw ?? '').trim().toLowerCase();
@@ -1002,7 +1008,7 @@ export async function generateRecipeSheet(params: {
     '',
     'INSTRUCCIONES ESTRICTAS:',
     '1. Clasificación automática:',
-    '   - course: exactamente uno de "Primero", "Segundo" o "Postre".',
+    '   - course: exactamente uno de "Primero", "Segundo", "Guarnición" o "Postre". Usa "Guarnición" siempre que el plato sea un acompañamiento (ensaladas de acompañamiento, papas arrugadas/panadera/asadas/guisadas, batata, verduras salteadas, pisto de guarnición, arroz blanco de acompañamiento, puré de patata/batata, etc.).',
     '   - technique: exactamente uno de "Horno", "Plancha", "Guiso", "Fritura" o "Crudo".',
     '   - mainGroup: exactamente uno de ["Verdura","Legumbre","Pescado azul","Pescado blanco","Carne blanca","Carne roja","Cereal/Patata","Fruta","Lácteo","Huevo","Grasa"].',
     '2. Ingredientes (entre 2 y 9 ingredientes realistas para cocina escolar colectiva):',
@@ -1019,7 +1025,7 @@ export async function generateRecipeSheet(params: {
     type: 'OBJECT',
     properties: {
       name: { type: 'STRING' },
-      course: { type: 'STRING', description: 'Primero, Segundo o Postre' },
+      course: { type: 'STRING', description: 'Primero, Segundo, Guarnición o Postre' },
       mainGroup: { type: 'STRING' },
       technique: {
         type: 'STRING',
@@ -1103,7 +1109,14 @@ export async function generateRecipeSheet(params: {
       const catalogIdSet = new Set(catalogList.map((i) => i.id));
 
       const rawCourse = String(parsed.course ?? '').trim() as CourseType;
-      const course: CourseType = VALID_COURSES.has(rawCourse) ? rawCourse : 'Primero';
+      const course: CourseType =
+        params.courseHint === 'Guarnición'
+          ? 'Guarnición'
+          : VALID_COURSES.has(rawCourse)
+            ? rawCourse
+            : isSideDishName(cleanDishName)
+              ? 'Guarnición'
+              : params.courseHint ?? 'Primero';
 
       const rawTech = String(parsed.technique ?? '').trim() as CulinaryTechnique;
       const technique: CulinaryTechnique = VALID_TECHNIQUES.has(rawTech) ? rawTech : 'Guiso';
@@ -1769,13 +1782,13 @@ export async function extractSchoolMenuFromDocument(params: {
 
   const prompt = [
     'Eres un especialista en digitalización de menús de comedores escolares en España.',
-    `Analiza el documento adjunto ("${safeFileName}") para el centro "${params.schoolName?.trim() || 'Colegio'}" y extrae TODOS los días del menú con sus platos de Primero, Segundo y Postre.`,
+    `Analiza el documento adjunto ("${safeFileName}") para el centro "${params.schoolName?.trim() || 'Colegio'}" y extrae TODOS los días del menú con sus platos de Primero, Segundo, Guarnición (si existe) y Postre.`,
     '',
     'REGLAS ESTRICTAS DE EXTRACCIÓN:',
     `1. FECHAS: Si el documento indica fechas concretas (pasadas o futuras, ej. "Lunes 9 de noviembre", "14/10/2026", calendario mensual de un mes concreto), pon "hasExplicitDates": true y devuelve cada día con su fecha exacta "date" en formato ISO YYYY-MM-DD (si el documento indica mes y día pero omite el año, usa ${refYear}).`,
     '2. SIN FECHAS: Si el documento NO contiene fechas de calendario (por ejemplo, solo indica "Lunes, Martes, Miércoles, Jueves, Viernes" o "Semana 1 / Día 1..."), pon "hasExplicitDates": false y deja "date" vacío "".',
     '3. DÍA DE LA SEMANA: Cuando aparezca el día de la semana, rellena "dayOfWeek" con exactamente uno de: "lunes", "martes", "miercoles", "jueves", "viernes". Si hay varias semanas sin fechas, usa "weekIndex" (0, 1, 2, ...).',
-    '4. PLATOS: Limpia viñetas, alérgenos entre paréntesis o notas de guarnición irrelevantes para obtener nombres limpios y naturales en español en "primero", "segundo" y "postre" (ej. "Lentejas estofadas con verduras", "Merluza al horno con ensalada", "Manzana fresca").',
+    '4. PLATOS Y GUARNICIONES: Limpia viñetas y alérgenos entre paréntesis para obtener nombres limpios en español en "primero", "segundo", "guarnicion" y "postre". SEPARA SIEMPRE la guarnición del segundo plato en el campo "guarnicion" (por ejemplo, si pone "Pollo al horno con ensalada variada" o "Abadejo a la plancha con papas arrugadas", pon "segundo": "Pollo al horno" y "guarnicion": "Ensalada variada"; o "segundo": "Abadejo a la plancha" y "guarnicion": "Papas arrugadas"). Si un día no tiene guarnición aparte, deja "guarnicion" vacío "".',
     '5. FESTIVOS: Si un día está marcado como festivo o no lectivo en el documento, pon "isHoliday": true y "holidayReason" con el motivo.',
     'Devuelve únicamente JSON válido conforme al esquema.',
   ].join('\n');
@@ -1814,6 +1827,11 @@ export async function extractSchoolMenuFromDocument(params: {
             },
             primero: { type: 'STRING' },
             segundo: { type: 'STRING' },
+            guarnicion: {
+              type: 'STRING',
+              description:
+                'Guarnición independiente del segundo plato (ensalada, papas arrugadas, verduras salteadas, etc.) o vacío "" si no aplica.',
+            },
             postre: { type: 'STRING' },
             isHoliday: { type: 'BOOLEAN' },
             holidayReason: { type: 'STRING' },
@@ -1844,6 +1862,7 @@ export async function extractSchoolMenuFromDocument(params: {
       weekIndex?: unknown;
       primero?: unknown;
       segundo?: unknown;
+      guarnicion?: unknown;
       postre?: unknown;
       isHoliday?: unknown;
       holidayReason?: unknown;
@@ -1856,9 +1875,19 @@ export async function extractSchoolMenuFromDocument(params: {
       if (!item || typeof item !== 'object') return null;
       const isHoliday = Boolean(item.isHoliday);
       const primero = String(item.primero ?? '').trim() || undefined;
-      const segundo = String(item.segundo ?? '').trim() || undefined;
+      let segundo = String(item.segundo ?? '').trim() || undefined;
+      let guarnicion = String(item.guarnicion ?? '').trim() || undefined;
       const postre = String(item.postre ?? '').trim() || undefined;
-      if (!isHoliday && !primero && !segundo && !postre) return null;
+
+      if (segundo && !guarnicion) {
+        const split = splitMainAndSideDish(segundo);
+        if (split.sideDish) {
+          segundo = split.mainDish;
+          guarnicion = split.sideDish;
+        }
+      }
+
+      if (!isHoliday && !primero && !segundo && !guarnicion && !postre) return null;
 
       const rawDate = String(item.date ?? '').trim();
       const validDate = isValidIsoDateKey(rawDate) ? rawDate : undefined;
@@ -1874,6 +1903,7 @@ export async function extractSchoolMenuFromDocument(params: {
         ...(weekIndex !== undefined ? { weekIndex } : {}),
         ...(primero ? { primero } : {}),
         ...(segundo ? { segundo } : {}),
+        ...(guarnicion ? { guarnicion } : {}),
         ...(postre ? { postre } : {}),
         ...(isHoliday
           ? {

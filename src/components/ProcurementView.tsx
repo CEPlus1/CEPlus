@@ -45,6 +45,7 @@ import {
   formatEuro,
   formatNumber,
 } from '../utils/calculations';
+import { formatSecondWithSideDish } from '../utils/sideDishUtils';
 import { getHolidayDisplayMeta } from '../utils/spanishSchoolCalendar';
 import { downloadSupplierOrderDocx } from '../utils/supplierOrderDocx';
 import { CePlusLogo } from './CePlusLogo';
@@ -568,7 +569,12 @@ export function ProcurementView({
                         </div>
                         <div className="text-slate-700">
                           <span className="text-slate-400">2.º </span>
-                          {d.segundoId ? recipesMap.get(d.segundoId)?.name : '—'}
+                          {formatSecondWithSideDish(
+                            d.segundoId ? recipesMap.get(d.segundoId)?.name : null,
+                            d.guarnicionId
+                              ? recipesMap.get(d.guarnicionId)?.name
+                              : null
+                          ) || '—'}
                         </div>
                         <div className="text-slate-600">
                           <span className="text-slate-400">P. </span>

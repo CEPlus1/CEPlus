@@ -16,6 +16,7 @@ import { ChangeEvent, useMemo, useRef, useState } from 'react';
 import { DISH_DATABASE_PACKS, DishDatabasePack } from '../data/resourcesData';
 import {
   ALLERGENS,
+  COURSE_TYPES,
   CourseType,
   CulinaryTechnique,
   GeneratedIngredientProposal,
@@ -35,6 +36,7 @@ import {
   inferProductType,
   matchGeneratedIngredient,
   parseDishNamesInput,
+  splitImportedDishEntries,
 } from '../utils/recipeImportUtils';
 import {
   GeminiServiceError,
@@ -89,6 +91,14 @@ export function BulkRecipeImportModal({
   const cancelledRef = useRef<boolean>(false);
 
   const parsedDishes = useMemo(() => parseDishNamesInput(rawInput), [rawInput]);
+  const preparedEntries = useMemo(
+    () => splitImportedDishEntries(parsedDishes),
+    [parsedDishes]
+  );
+  const detectedSideDishesCount = useMemo(
+    () => preparedEntries.filter((e) => e.courseHint === 'Guarnición').length,
+    [preparedEntries]
+  );
 
   const allergenLabelMap = useMemo(
     () => new Map(ALLERGENS.map((a) => [a.id, a.label])),
@@ -143,12 +153,14 @@ export function BulkRecipeImportModal({
   const requestSingleDish = async (
     dishName: string,
     index: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    courseHint?: CourseType
   ): Promise<GeneratedRecipeDraft> => {
     const tempId = `draft-rec-${Date.now()}-${index}`;
     try {
       const generated = await generateRecipeSheet({
         dishName,
+        courseHint,
         existingIngredients: catalogPayload,
         signal,
       });
@@ -176,7 +188,10 @@ export function BulkRecipeImportModal({
         tempId,
         sourceDishName: dishName,
         name: generated.name || dishName,
-        course: (generated.course as CourseType) || 'Primero',
+        course:
+          courseHint === 'Guarnición'
+            ? 'Guarnición'
+            : ((generated.course as CourseType) || courseHint || 'Primero'),
         mainGroup: (generated.mainGroup as NutritionalGroup) || 'Verdura',
         technique: (generated.technique as CulinaryTechnique) || 'Guiso',
         steps: generated.steps,
@@ -197,7 +212,7 @@ export function BulkRecipeImportModal({
           tempId,
           sourceDishName: dishName,
           name: dishName,
-          course: 'Primero',
+          course: courseHint ?? 'Primero',
           mainGroup: 'Verdura',
           technique: 'Guiso',
           steps: '',
@@ -213,7 +228,7 @@ export function BulkRecipeImportModal({
         tempId,
         sourceDishName: dishName,
         name: dishName,
-        course: 'Primero',
+        course: courseHint ?? 'Primero',
         mainGroup: 'Verdura',
         technique: 'Guiso',
         steps: '',
@@ -228,7 +243,7 @@ export function BulkRecipeImportModal({
 
   const handleStartAnalysis = async () => {
     setInputError(null);
-    if (parsedDishes.length === 0) {
+    if (preparedEntries.length === 0) {
       setInputError('Pega al menos un nombre de plato o sube un archivo .txt / .csv.');
       return;
     }
@@ -237,21 +252,27 @@ export function BulkRecipeImportModal({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setQueueDishes(parsedDishes);
+    setQueueDishes(preparedEntries.map((e) => e.dishName));
     setDrafts([]);
     setCurrentIndex(0);
-    setCurrentDishLabel(parsedDishes[0]);
+    setCurrentDishLabel(preparedEntries[0].dishName);
     setStep('processing');
 
     const accumulated: GeneratedRecipeDraft[] = [];
 
-    for (let i = 0; i < parsedDishes.length; i++) {
+    for (let i = 0; i < preparedEntries.length; i++) {
       if (cancelledRef.current) break;
+      const entry = preparedEntries[i];
       setCurrentIndex(i);
-      setCurrentDishLabel(parsedDishes[i]);
+      setCurrentDishLabel(entry.dishName);
 
       try {
-        const draft = await requestSingleDish(parsedDishes[i], i, controller.signal);
+        const draft = await requestSingleDish(
+          entry.dishName,
+          i,
+          controller.signal,
+          entry.courseHint
+        );
         accumulated.push(draft);
         setDrafts([...accumulated]);
       } catch (err: unknown) {
@@ -277,7 +298,12 @@ export function BulkRecipeImportModal({
 
   const handleRetryDraft = async (draft: GeneratedRecipeDraft) => {
     setRetryingTempId(draft.tempId);
-    const regenerated = await requestSingleDish(draft.sourceDishName, Date.now());
+    const regenerated = await requestSingleDish(
+      draft.sourceDishName,
+      Date.now(),
+      undefined,
+      draft.course === 'Guarnición' ? 'Guarnición' : undefined
+    );
     setDrafts((prev) =>
       prev.map((d) =>
         d.tempId === draft.tempId ? { ...regenerated, tempId: draft.tempId } : d
@@ -296,6 +322,12 @@ export function BulkRecipeImportModal({
 
   const toggleExpandDraft = (tempId: string) => {
     setExpandedDraftIds((prev) => ({ ...prev, [tempId]: !prev[tempId] }));
+  };
+
+  const updateDraftCourse = (tempId: string, course: CourseType) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.tempId === tempId ? { ...d, course } : d))
+    );
   };
 
   const updateDraftIngredientProductType = (
@@ -573,9 +605,22 @@ export function BulkRecipeImportModal({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
                 <div>
                   <strong className="font-mono tabular-nums text-slate-900">
-                    {parsedDishes.length}
+                    {preparedEntries.length}
                   </strong>{' '}
-                  {parsedDishes.length === 1 ? 'plato detectado' : 'platos detectados'}
+                  {preparedEntries.length === 1
+                    ? 'ficha detectada'
+                    : 'fichas detectadas'}
+                  {detectedSideDishesCount > 0 && (
+                    <>
+                      <span className="mx-2 text-slate-300">·</span>
+                      <span className="font-medium text-teal-800">
+                        {detectedSideDishesCount}{' '}
+                        {detectedSideDishesCount === 1
+                          ? 'guarnición separada automáticamente'
+                          : 'guarniciones separadas automáticamente'}
+                      </span>
+                    </>
+                  )}
                   {uploadedFileName && (
                     <>
                       <span className="mx-2 text-slate-300">·</span>
@@ -850,6 +895,33 @@ export function BulkRecipeImportModal({
 
                       {isExpanded && (
                         <div className="border-t border-slate-200 bg-slate-50/40 p-4 space-y-4">
+                          <div className="flex flex-wrap items-center gap-3 text-xs">
+                            <label
+                              htmlFor={`draft-course-${draft.tempId}`}
+                              className="font-semibold text-slate-700"
+                            >
+                              Categoría del plato:
+                            </label>
+                            <select
+                              id={`draft-course-${draft.tempId}`}
+                              value={draft.course}
+                              onChange={(e) =>
+                                updateDraftCourse(
+                                  draft.tempId,
+                                  e.target.value as CourseType
+                                )
+                              }
+                              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800/20"
+                            >
+                              {COURSE_TYPES.map((courseOption) => (
+                                <option key={courseOption} value={courseOption}>
+                                  {courseOption === 'Guarnición'
+                                    ? 'Guarnición'
+                                    : courseOption}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                           <div className="overflow-x-auto">
                             <table className="w-full border-collapse text-left text-xs">
                               <thead>
@@ -963,11 +1035,11 @@ export function BulkRecipeImportModal({
               </button>
               <button
                 type="button"
-                disabled={parsedDishes.length === 0}
+                disabled={preparedEntries.length === 0}
                 onClick={handleStartAnalysis}
                 className="inline-flex items-center gap-1.5 rounded-md bg-emerald-900 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
               >
-                Analizar y generar fichas ({parsedDishes.length})
+                Analizar y generar fichas ({preparedEntries.length})
               </button>
             </div>
           )}

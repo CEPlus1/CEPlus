@@ -53,6 +53,7 @@ import {
   inferNormativeProfileIdFromRules,
 } from '../data/ecocomedoresProfile';
 import { validateWeekMenu } from '../utils/ruleEngine';
+import { formatSecondWithSideDish } from '../utils/sideDishUtils';
 import { getHolidayDisplayMeta } from '../utils/spanishSchoolCalendar';
 import { SchoolInitialMenuImportPayload } from '../utils/schoolInitialMenuImport';
 import { CePlusLogo } from './CePlusLogo';
@@ -211,6 +212,13 @@ export function PlannerView({
     () =>
       recipes
         .filter((r) => r.course === 'Segundo')
+        .sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    [recipes]
+  );
+  const guarniciones = useMemo(
+    () =>
+      recipes
+        .filter((r) => r.course === 'Guarnición')
         .sort((a, b) => a.name.localeCompare(b.name, 'es')),
     [recipes]
   );
@@ -1002,6 +1010,13 @@ export function PlannerView({
                     const s = dayMenu.segundoId
                       ? recipesMap.get(dayMenu.segundoId)
                       : null;
+                    const g = dayMenu.guarnicionId
+                      ? recipesMap.get(dayMenu.guarnicionId)
+                      : null;
+                    const secondWithSideLabel = formatSecondWithSideDish(
+                      s?.name,
+                      g?.name
+                    );
                     const d = dayMenu.postreId
                       ? recipesMap.get(dayMenu.postreId)
                       : null;
@@ -1110,7 +1125,7 @@ export function PlannerView({
                               {holidayMeta
                                 ? holidayMeta.badgeLabel
                                 : dayCost.hasAnyDish
-                                  ? `${p?.name ?? '—'} · ${s?.name ?? '—'}`
+                                  ? `${p?.name ?? '—'} · ${secondWithSideLabel || '—'}`
                                   : 'Fuera del mes'}
                             </p>
                           ) : holiday && holidayMeta ? (
@@ -1157,9 +1172,9 @@ export function PlannerView({
                                       ? 'font-semibold text-amber-800'
                                       : ''
                                   }`}
-                                  title={s?.name ?? 'Plato pendiente'}
+                                  title={secondWithSideLabel || 'Plato pendiente'}
                                 >
-                                  {s?.name ?? (incompleteInfo ? 'Pendiente' : '—')}
+                                  {secondWithSideLabel || (incompleteInfo ? 'Pendiente' : '—')}
                                 </span>
                               </div>
                               <div className="flex gap-1.5 text-slate-600">
@@ -1406,6 +1421,9 @@ export function PlannerView({
             const segundo = dayMenu.segundoId
               ? recipesMap.get(dayMenu.segundoId)
               : undefined;
+            const guarnicion = dayMenu.guarnicionId
+              ? recipesMap.get(dayMenu.guarnicionId)
+              : undefined;
             const postre = dayMenu.postreId
               ? recipesMap.get(dayMenu.postreId)
               : undefined;
@@ -1414,6 +1432,9 @@ export function PlannerView({
               new Set([
                 ...(primero ? getRecipeAllergens(primero, ingredientsMap) : []),
                 ...(segundo ? getRecipeAllergens(segundo, ingredientsMap) : []),
+                ...(guarnicion
+                  ? getRecipeAllergens(guarnicion, ingredientsMap)
+                  : []),
                 ...(postre ? getRecipeAllergens(postre, ingredientsMap) : []),
               ])
             );
@@ -1562,7 +1583,7 @@ export function PlannerView({
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
                       <div>
                         <label
                           htmlFor={`${dayInfo.dateKey}-primero`}
@@ -1635,6 +1656,41 @@ export function PlannerView({
                         {segundo && (
                           <p className="mt-1 text-[11px] text-slate-500 truncate">
                             {segundo.mainGroup} · {segundo.technique}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`${dayInfo.dateKey}-guarnicion`}
+                          className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        >
+                          Guarnición
+                        </label>
+                        <select
+                          id={`${dayInfo.dateKey}-guarnicion`}
+                          data-testid={`slot-guarnicion-${dayInfo.dateKey}`}
+                          value={dayMenu.guarnicionId ?? ''}
+                          onChange={(e) =>
+                            onUpdateDateSlot(
+                              dayInfo.dateKey,
+                              'guarnicionId',
+                              e.target.value || null,
+                              dayInfo.fullDateLabel
+                            )
+                          }
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-800/15"
+                        >
+                          <option value="">Sin guarnición</option>
+                          {guarniciones.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                        {guarnicion && (
+                          <p className="mt-1 text-[11px] text-teal-800 truncate">
+                            {guarnicion.mainGroup} · {guarnicion.technique}
                           </p>
                         )}
                       </div>

@@ -22,6 +22,22 @@ import {
   setEmailServiceTestOverrides,
 } from '../services/emailService';
 import {
+  deleteNovedad,
+  loadLocalNovedades,
+  loadNovedades,
+  publishNovedad,
+  setSupabaseNovedadesClientForTests,
+} from '../services/novedadesService';
+import {
+  NOVEDAD_BANNER_DURATION_MS,
+  dismissNovedadId,
+  formatNovedadBannerStatus,
+  getActiveBannerNovedad,
+  isNovedadWithinBannerWindow,
+  loadDismissedNovedadIds,
+  sortNovedadesDesc,
+} from './novedadesUtils';
+import {
   DEFAULT_MENU_TEMPLATE_HTML,
   MENU_FORMAT_OPTIONS,
   buildWeeklyMenuPlainTextSummary,
@@ -97,6 +113,7 @@ import {
   resolveSchoolHolidaysForYears,
 } from './spanishSchoolCalendar';
 import {
+  calculateDayMenuCost,
   calculateGrossGrams,
   calculateMonthSourcingStats,
   calculateNetRealPrice,
@@ -122,7 +139,15 @@ import {
   inferProductType,
   matchGeneratedIngredient,
   parseDishNamesInput,
+  splitImportedDishEntries,
 } from './recipeImportUtils';
+import {
+  classifySideDishKind,
+  formatSecondWithSideDish,
+  isSideDishName,
+  isVegetableOrSaladSideDish,
+  splitMainAndSideDish,
+} from './sideDishUtils';
 import {
   deleteRecipeFromAppState,
   removeRecipeFromMenusByDate,
@@ -177,7 +202,12 @@ import {
   SupabaseUserDataClientLike,
   buildUserDataUpsertPayload,
   createDebouncedCloudSaver,
+  extractCloudRowEmail,
+  extractCloudRowSchoolMeta,
+  extractCloudRowSchoolNames,
+  fetchAllCloudUserDataRows,
   isCloudDataPopulated,
+  isOwnCloudDirectoryRow,
   loadCloudUserAppState,
   resolveUserDataEmail,
   resolveUserDataSchoolNames,
@@ -254,11 +284,20 @@ import {
   computeA4PortraitLayout,
 } from './technicalSheetPdf';
 import {
+  ExtractedInitialMenuDocument,
   buildSchoolInitialMenuImportCommit,
   collectUniqueDishesToGenerate,
   getPreviousSchoolWeekDateKeys,
   resolveExtractedMenuDayDates,
 } from './schoolInitialMenuImport';
+import {
+  AuthUser,
+  DAYS_OF_WEEK,
+  DayMenu,
+  Recipe,
+  RegulatoryRule,
+  WeekMenu,
+} from '../types';
 
 const FIXED_DATE = new Date(2026, 10, 25); // Miércoles 25 de noviembre de 2026
 const INITIAL_STATE = createInitialState(FIXED_DATE);
@@ -5922,11 +5961,962 @@ test('cloudStorageService never silences Supabase errors: logs console.error, no
   }
 });
 
+// ============================================================================
+// Pruebas del módulo independiente de Guarniciones
+// ============================================================================
 
+test('sideDishUtils: formatSecondWithSideDish combines naturally without redundancy and splitMainAndSideDish splits side dishes cleanly', () => {
+  // Combinación natural en español
+  assert.equal(
+    formatSecondWithSideDish('Pollo al horno', 'Ensalada variada'),
+    'Pollo al horno con Ensalada variada'
+  );
+  assert.equal(
+    formatSecondWithSideDish('Abadejo a la plancha', 'Papas arrugadas'),
+    'Abadejo a la plancha con Papas arrugadas'
+  );
+  assert.equal(
+    formatSecondWithSideDish('Pollo al horno', null),
+    'Pollo al horno'
+  );
 
+  // Evita redundancia cuando el 2.º plato ya contiene "con ..." o menciona la guarnición
+  assert.equal(
+    formatSecondWithSideDish('Merluza al horno con limón', 'Papas arrugadas'),
+    'Merluza al horno con limón y Papas arrugadas'
+  );
+  assert.equal(
+    formatSecondWithSideDish('Pollo a la plancha con ensalada', 'Ensalada variada'),
+    'Pollo a la plancha con ensalada'
+  );
+  assert.equal(
+    formatSecondWithSideDish('Abadejo con papas arrugadas', 'Papas arrugadas'),
+    'Abadejo con papas arrugadas'
+  );
 
+  // Detección de guarniciones sueltas vs platos principales
+  assert.equal(isSideDishName('Ensalada variada'), true);
+  assert.equal(isSideDishName('Papas arrugadas'), true);
+  assert.equal(isSideDishName('Verduras salteadas'), true);
+  assert.equal(isSideDishName('Arroz blanco'), true);
+  assert.equal(isSideDishName('Pollo al horno'), false);
+  assert.equal(isSideDishName('Lentejas estofadas con verduras'), false);
+  assert.equal(isSideDishName('Manzana fresca'), false);
 
+  // Separación de platos combinados sin romper primeros platos integrales
+  assert.deepEqual(splitMainAndSideDish('Pollo al horno con ensalada variada'), {
+    mainDish: 'Pollo al horno',
+    sideDish: 'Ensalada variada',
+  });
+  assert.deepEqual(splitMainAndSideDish('Abadejo a la plancha con papas arrugadas'), {
+    mainDish: 'Abadejo a la plancha',
+    sideDish: 'Papas arrugadas',
+  });
+  assert.deepEqual(splitMainAndSideDish('Lentejas estofadas con verduras'), {
+    mainDish: 'Lentejas estofadas con verduras',
+    sideDish: null,
+  });
+  assert.deepEqual(splitMainAndSideDish('Arroz con verduras'), {
+    mainDish: 'Arroz con verduras',
+    sideDish: null,
+  });
 
+  // Clasificación semántica de guarniciones del catálogo inicial
+  const ingMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+  const ensalada = INITIAL_RECIPES.find((r) => r.id === 'rec-guarn-ensalada-variada')!;
+  const papas = INITIAL_RECIPES.find((r) => r.id === 'rec-guarn-papas-arrugadas')!;
+  const arrozBlanco = INITIAL_RECIPES.find((r) => r.id === 'rec-guarn-arroz-blanco')!;
+  assert.equal(classifySideDishKind(ensalada, ingMap), 'ensalada');
+  assert.equal(isVegetableOrSaladSideDish(ensalada, ingMap), true);
+  assert.equal(classifySideDishKind(papas, ingMap), 'papa_batata');
+  assert.equal(isVegetableOrSaladSideDish(papas, ingMap), false);
+  assert.equal(classifySideDishKind(arrozBlanco, ingMap), 'cereal');
+});
 
+test('Import auto-separation: splitImportedDishEntries and schoolInitialMenuImport separate side dishes into Guarnición and link guarnicionId', () => {
+  // 1. Importador de lista de platos
+  const entries = splitImportedDishEntries([
+    'Lentejas estofadas con verduras',
+    'Pollo al horno con ensalada variada',
+    'Abadejo a la plancha con papas arrugadas',
+    'Ensalada variada', // duplicada -> debe deduplicarse
+  ]);
+
+  assert.equal(entries.length, 5);
+  assert.equal(entries[0].dishName, 'Lentejas estofadas con verduras');
+  assert.equal(entries[0].courseHint, undefined);
+  assert.equal(entries[1].dishName, 'Pollo al horno');
+  assert.equal(entries[2].dishName, 'Ensalada variada');
+  assert.equal(entries[2].courseHint, 'Guarnición');
+  assert.equal(entries[3].dishName, 'Abadejo a la plancha');
+  assert.equal(entries[4].dishName, 'Papas arrugadas');
+  assert.equal(entries[4].courseHint, 'Guarnición');
+
+  // 2. Importador de menú completo (PDF/Word/Imagen)
+  const extractedDoc: ExtractedInitialMenuDocument = {
+    fileName: 'menu-semana.pdf',
+    summary: 'Menú semanal de prueba',
+    hasExplicitDates: true,
+    days: [
+      {
+        date: '2026-11-16',
+        dayOfWeek: 'lunes',
+        primero: 'Lentejas estofadas con verduras',
+        segundo: 'Abadejo a la plancha con papas arrugadas al horno',
+        postre: 'Manzana fresca de temporada',
+      },
+      {
+        date: '2026-11-17',
+        dayOfWeek: 'martes',
+        primero: 'Crema de calabacín y puerro',
+        segundo: 'Pechuga de pollo a la plancha',
+        guarnicion: 'Ensalada variada de lechuga y zanahoria',
+        postre: 'Yogur natural sin azúcar añadido',
+      },
+    ],
+  };
+
+  const pendingInfo = collectUniqueDishesToGenerate(
+    extractedDoc.days,
+    INITIAL_RECIPES
+  );
+  // "Papas arrugadas al horno" y "Ensalada variada de lechuga y zanahoria" ya existen en INITIAL_RECIPES como Guarnición -> se reutilizan
+  // "Abadejo a la plancha" es nuevo como Segundo
+  assert.equal(
+    pendingInfo.pending.some(
+      (p) => p.dishName === 'Abadejo a la plancha' && p.courseHint === 'Segundo'
+    ),
+    true
+  );
+  assert.equal(
+    pendingInfo.pending.some((p) => p.dishName.toLowerCase().includes('papas arrugadas')),
+    false
+  );
+
+  const commit = buildSchoolInitialMenuImportCommit({
+    extractedDoc,
+    generatedDrafts: [
+      {
+        tempId: 'tmp-abadejo',
+        sourceDishName: 'Abadejo a la plancha',
+        name: 'Abadejo a la plancha',
+        course: 'Segundo',
+        mainGroup: 'Pescado blanco',
+        technique: 'Plancha',
+        steps: 'Cocinar a la plancha.',
+        appccNotes: 'Centro >= 75 °C.',
+        ingredients: [
+          {
+            name: 'Merluza en filetes sin espina',
+            matchedIngredientId: 'ing-merluza',
+            grams: { infantil: 60, primaria1: 80, primaria2: 100 },
+            estimatedPricePerUnit: 8.5,
+            unit: 'kg',
+            wastePercent: 5,
+            nutritionalGroup: 'Pescado blanco',
+            productType: 'Pescado',
+            season: 'Todo el año',
+            allergens: ['pescado'],
+          },
+        ],
+        selected: true,
+      },
+    ],
+    existingRecipes: INITIAL_RECIPES,
+    existingIngredients: INITIAL_INGREDIENTS,
+    idTimestamp: 1700000001000,
+  });
+
+  assert.equal(commit.menusByDate['2026-11-16']?.guarnicionId, 'rec-guarn-papas-arrugadas');
+  assert.equal(commit.menusByDate['2026-11-17']?.guarnicionId, 'rec-guarn-ensalada-variada');
+  assert.ok(commit.menusByDate['2026-11-16']?.segundoId);
+});
+
+test('Motor Normativo & Guarniciones: validates independent Guarnición rules, daily vegetables via side dish, same-day carb duplicate, and allows Sin guarnición', () => {
+  const diners = { infantil: 60, primaria1: 120, primaria2: 100 };
+
+  // Semana donde el 2.º plato NO tiene verdura, pero la Guarnición aporta Ensalada/Verdura
+  const weekWithVegSideDish: WeekMenu = {
+    weekIndex: 0,
+    label: 'Semana Guarniciones',
+    days: {
+      lunes: {
+        primeroId: 'rec-lentejas',
+        segundoId: 'rec-caballa-plancha',
+        guarnicionId: 'rec-guarn-ensalada-variada',
+        postreId: 'rec-manzana',
+      },
+      martes: {
+        primeroId: 'rec-crema-calabacin',
+        segundoId: 'rec-pollo-plancha',
+        guarnicionId: null, // Sin guarnición -> NO debe disparar alerta de día incompleto
+        postreId: 'rec-naranja',
+      },
+      miercoles: {
+        primeroId: 'rec-arroz-verduras',
+        segundoId: 'rec-merluza-horno',
+        guarnicionId: 'rec-guarn-arroz-blanco', // Duplica cereal/arroz con el 1.º
+        postreId: 'rec-platano',
+      },
+      jueves: {
+        primeroId: 'rec-garbanzos',
+        segundoId: 'rec-tortilla-patata',
+        guarnicionId: 'rec-guarn-ensalada-verde',
+        postreId: 'rec-yogur',
+      },
+      viernes: {
+        primeroId: 'rec-macarrones',
+        segundoId: 'rec-ternera-guisada',
+        guarnicionId: 'rec-guarn-verduras-salteadas',
+        postreId: 'rec-manzana',
+      },
+    },
+  };
+
+  const customRules: RegulatoryRule[] = [
+    {
+      id: 'rule-guarn-verdura',
+      name: 'Guarniciones vegetales (mín. 3/semana)',
+      description: 'Mínimo 3 guarniciones de verdura/ensalada a la semana',
+      enabled: true,
+      period: 'semanal',
+      kind: 'group_frequency',
+      targetGroups: ['Verdura'],
+      courseScope: 'Guarnición',
+      min: 3,
+    },
+    {
+      id: 'rule-daily-veg-check',
+      name: 'Verduras diarias (2 aportes)',
+      description: '1.º + 2.º/Guarnición',
+      enabled: true,
+      period: 'semanal',
+      kind: 'daily_vegetables',
+      min: 5,
+    },
+    {
+      id: 'rule-no-dup-check',
+      name: 'Sin duplicar grupo mismo día',
+      description: 'No repetir hidrato en 1.º y guarnición',
+      enabled: true,
+      period: 'semanal',
+      kind: 'no_same_day_duplicate',
+    },
+  ];
+
+  const validation = validateWeekMenu(
+    weekWithVegSideDish,
+    INITIAL_RECIPES,
+    INITIAL_INGREDIENTS,
+    customRules,
+    diners
+  );
+
+  // "Sin guarnición" el martes NO genera incompleteDays
+  assert.equal(validation.incompleteDays.length, 0);
+
+  // Regla independiente de Guarniciones de verdura: lunes, jueves, viernes = 3 -> pass
+  const guarnRuleEval = validation.evaluations.find(
+    (e) => e.rule.id === 'rule-guarn-verdura'
+  )!;
+  assert.equal(guarnRuleEval.status, 'pass');
+  assert.ok(guarnRuleEval.actualLabel.startsWith('3'));
+
+  // Regla daily_vegetables: lunes cumple gracias a la guarnición Ensalada variada
+  const dailyVegEval = validation.evaluations.find(
+    (e) => e.rule.id === 'rule-daily-veg-check'
+  )!;
+  assert.equal(dailyVegEval.failingDays.includes('lunes'), false);
+
+  // Regla no_same_day_duplicate: miércoles detecta duplicidad de arroz entre 1.º y Guarnición
+  const dupEval = validation.evaluations.find(
+    (e) => e.rule.id === 'rule-no-dup-check'
+  )!;
+  assert.equal(dupEval.status, 'fail');
+  assert.equal(dupEval.failingDays.includes('miercoles'), true);
+});
+
+test('Auto-generator with Guarniciones assigns coherent side dishes, avoids carb duplication, and satisfies Guarnición + Ecocomedores rules', () => {
+  const { ingredients, recipes } = createEcocomedoresTestCatalog();
+  const ecoRules = createEcocomedoresCanariasRules(4.0);
+  const rulesWithSideDishRule: RegulatoryRule[] = [
+    ...ecoRules,
+    {
+      id: 'rule-guarn-veg-min',
+      name: 'Guarniciones de ensalada/verdura',
+      description: 'Mínimo 3 guarniciones vegetales por semana',
+      enabled: true,
+      period: 'semanal',
+      kind: 'group_frequency',
+      targetGroups: ['Verdura'],
+      courseScope: 'Guarnición',
+      min: 3,
+    },
+  ];
+
+  // Asegurar que el catálogo incluye las guarniciones base
+  const existingIds = new Set(recipes.map((r) => r.id));
+  const catalogWithSideDishes: Recipe[] = [
+    ...recipes,
+    ...INITIAL_RECIPES.filter(
+      (r) => r.course === 'Guarnición' && !existingIds.has(r.id)
+    ),
+  ];
+
+  const generated = generateViableWeekMenu(
+    0,
+    'Semana Guarniciones Auto',
+    catalogWithSideDishes,
+    ingredients,
+    rulesWithSideDishRule,
+    DEFAULT_SCHOOL.diners
+  );
+
+  const val = validateWeekMenu(
+    generated.week,
+    catalogWithSideDishes,
+    ingredients,
+    rulesWithSideDishRule,
+    DEFAULT_SCHOOL.diners
+  );
+
+  assert.equal(
+    generated.compliant,
+    true,
+    `Expected auto-generation with Guarniciones to be 100% compliant, failed: ${val.evaluations
+      .filter((e) => e.status === 'fail')
+      .map((e) => `${e.rule.id}: ${e.message}`)
+      .join(' | ')}`
+  );
+  assert.equal(val.failedCount, 0);
+
+  // Verificar que se asignaron guarniciones del curso 'Guarnición'
+  const recipesMap = new Map(catalogWithSideDishes.map((r) => [r.id, r]));
+  const assignedSideDishes = DAYS_OF_WEEK.map(
+    (d) => generated.week.days[d.id].guarnicionId
+  ).filter(Boolean);
+  assert.ok(assignedSideDishes.length >= 3);
+  for (const id of assignedSideDishes) {
+    assert.equal(recipesMap.get(id!)?.course, 'Guarnición');
+  }
+});
+
+test('Procurement, Weekly Menu Export, Technical Sheet DOCX, Deletion & Supabase Sync fully support Guarniciones', async () => {
+  const initialState = createInitialState();
+  const school = initialState.schools[0];
+  const recipesMap = new Map(INITIAL_RECIPES.map((r) => [r.id, r]));
+  const ingredientsMap = new Map(INITIAL_INGREDIENTS.map((i) => [i.id, i]));
+
+  // 1. Coste diario y explosión de Pedidos incluyen los ingredientes de la guarnición
+  const dayWithoutSide: DayMenu = {
+    primeroId: 'rec-lentejas',
+    segundoId: 'rec-pollo-plancha',
+    guarnicionId: null,
+    postreId: 'rec-manzana',
+  };
+  const dayWithSide: DayMenu = {
+    ...dayWithoutSide,
+    guarnicionId: 'rec-guarn-papas-arrugadas',
+  };
+
+  const costWithout = calculateDayMenuCost(
+    dayWithoutSide,
+    recipesMap,
+    ingredientsMap,
+    school.diners
+  );
+  const costWith = calculateDayMenuCost(
+    dayWithSide,
+    recipesMap,
+    ingredientsMap,
+    school.diners
+  );
+  assert.ok(costWith.average > costWithout.average);
+
+  const weekWithout: WeekMenu = {
+    weekIndex: 0,
+    label: 'Sin guarnición',
+    days: {
+      lunes: dayWithoutSide,
+      martes: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+      miercoles: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+      jueves: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+      viernes: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+    },
+  };
+  const weekWith: WeekMenu = {
+    ...weekWithout,
+    label: 'Con guarnición',
+    days: { ...weekWithout.days, lunes: dayWithSide },
+  };
+  const procWithout = calculateProcurementExplosion(
+    weekWithout,
+    INITIAL_RECIPES,
+    INITIAL_INGREDIENTS,
+    school.diners
+  );
+  const procWith = calculateProcurementExplosion(
+    weekWith,
+    INITIAL_RECIPES,
+    INITIAL_INGREDIENTS,
+    school.diners
+  );
+  assert.ok(procWith.totalCost > procWithout.totalCost);
+  const allProcItems = procWith.groups.flatMap((g) => g.items);
+  assert.ok(
+    allProcItems.some((item) => item.ingredient.id === 'ing-patata'),
+    'Procurement explosion must include Patata from Papas arrugadas side dish'
+  );
+
+  // 2. Exportación de menú semanal HTML y texto plano combinan 2.º plato + guarnición naturalmente
+  const weekInfo = getMonthSchoolWeeks(2026, 10)[0];
+  const html = renderWeeklyMenuHtml({
+    school,
+    weekInfo,
+    weekMenu: weekWith,
+    holidaysByDate: {},
+    recipesMap,
+    ingredientsMap,
+  });
+  assert.ok(
+    html.includes(
+      'Pechuga de pollo a la plancha con zanahoria salteada y Papas arrugadas al horno'
+    ),
+    'HTML menu export should naturally combine 2nd dish and side dish without redundant con'
+  );
+
+  const plainText = buildWeeklyMenuPlainTextSummary({
+    school,
+    weekInfo,
+    weekMenu: weekWith,
+    holidaysByDate: {},
+    recipesMap,
+  });
+  assert.ok(
+    plainText.includes(
+      'Pechuga de pollo a la plancha con zanahoria salteada y Papas arrugadas al horno'
+    )
+  );
+
+  // 3. Ficha técnica .docx de una Guarnición genera Word válido sin errores
+  const guarnRecipe = INITIAL_RECIPES.find((r) => r.id === 'rec-guarn-ensalada-variada')!;
+  const docxBytes = await buildTechnicalSheetDocxBytes({
+    recipe: guarnRecipe,
+    ingredientsMap,
+    school,
+  });
+  assert.ok(docxBytes.length > 1000);
+
+  // 4. Eliminar una guarnición limpia `guarnicionId` en menusByDate
+  const cleanedMenus = removeRecipeFromMenusByDate(
+    { '2026-11-16': dayWithSide },
+    'rec-guarn-papas-arrugadas'
+  );
+  assert.equal(cleanedMenus.nextMenusByDate['2026-11-16']?.guarnicionId, null);
+  assert.equal(cleanedMenus.nextMenusByDate['2026-11-16']?.segundoId, 'rec-pollo-plancha');
+  assert.equal(cleanedMenus.clearedSlotsCount, 1);
+
+  // 5. Persistencia localStorage/Supabase conserva `guarnicionId` y recetas `Guarnición`
+  const mem = createMemoryStorage();
+  const testUser: AuthUser = {
+    id: 'user-guarn-test',
+    email: 'guarn@ceplus.app',
+    fullName: 'Coordinador Guarniciones',
+    role: 'user',
+    verified: true,
+    createdAt: '2026-11-16T08:00:00.000Z',
+  };
+  const stateToSave = {
+    ...initialState,
+    schools: initialState.schools.map((s, idx) =>
+      idx === 0
+        ? {
+            ...s,
+            menusByDate: {
+              ...s.menusByDate,
+              '2026-11-16': dayWithSide,
+            },
+          }
+        : s
+    ),
+  };
+  saveUserAppState(testUser.id, stateToSave, mem);
+  const reloaded = loadUserAppState(testUser, mem);
+  assert.equal(
+    reloaded.schools[0].menusByDate['2026-11-16']?.guarnicionId,
+    'rec-guarn-papas-arrugadas'
+  );
+  assert.ok(
+    reloaded.sharedRecipes.some((r) => r.course === 'Guarnición'),
+    'Persisted catalog must preserve Guarnición recipes'
+  );
+});
+
+test('Novedades 48-hour banner window, sorting, manual dismissal, and re-appearance on new novedad', () => {
+  const mem = createMemoryStorage();
+  const baseTime = Date.parse('2026-12-17T12:00:00.000Z');
+
+  const older = {
+    id: 'nov-1',
+    titulo: 'Primera mejora',
+    texto: 'Ajustes en fichas técnicas.',
+    created_at: new Date(baseTime - 50 * 60 * 60 * 1000).toISOString(), // 50h atrás (>48h)
+  };
+  const recent = {
+    id: 'nov-2',
+    titulo: 'Guarniciones disponibles',
+    texto: 'Ya puedes gestionar guarniciones independientes.',
+    created_at: new Date(baseTime - 2 * 60 * 60 * 1000).toISOString(), // 2h atrás (<48h)
+  };
+  const exactBoundary = {
+    id: 'nov-boundary',
+    texto: 'Límite exacto de 48 horas.',
+    created_at: new Date(baseTime - NOVEDAD_BANNER_DURATION_MS).toISOString(), // 48h exactas
+  };
+  const justBeforeBoundary = {
+    id: 'nov-just-before',
+    texto: 'Un segundo antes de 48 horas.',
+    created_at: new Date(baseTime - (NOVEDAD_BANNER_DURATION_MS - 1000)).toISOString(),
+  };
+
+  // Ordenación de más reciente a más antigua
+  const sorted = sortNovedadesDesc([older, recent]);
+  assert.equal(sorted[0].id, 'nov-2');
+  assert.equal(sorted[1].id, 'nov-1');
+
+  // Ventana exacta de 48 horas
+  assert.equal(isNovedadWithinBannerWindow(recent, baseTime), true);
+  assert.equal(isNovedadWithinBannerWindow(justBeforeBoundary, baseTime), true);
+  assert.equal(isNovedadWithinBannerWindow(exactBoundary, baseTime), false);
+  assert.equal(isNovedadWithinBannerWindow(older, baseTime), false);
+
+  // Estado descriptivo del banner para Superadmin
+  assert.equal(formatNovedadBannerStatus(recent.created_at, baseTime).active, true);
+  assert.equal(formatNovedadBannerStatus(older.created_at, baseTime).active, false);
+
+  // Banner activo inicial muestra la más reciente (<48h)
+  const activeBeforeDismiss = getActiveBannerNovedad([older, recent], [], baseTime);
+  assert.equal(activeBeforeDismiss?.id, 'nov-2');
+
+  // Cerrar manualmente guarda el id en localStorage y oculta esa novedad
+  const dismissedAfter = dismissNovedadId('nov-2', mem);
+  assert.deepEqual(dismissedAfter, ['nov-2']);
+  assert.deepEqual(loadDismissedNovedadIds(mem), ['nov-2']);
+  assert.equal(
+    getActiveBannerNovedad([older, recent], dismissedAfter, baseTime),
+    null
+  );
+
+  // Al publicar una novedad nueva (nuevo id), vuelve a mostrarse automáticamente
+  const brandNew = {
+    id: 'nov-3',
+    titulo: 'Nueva versión',
+    texto: 'Mejoras en el calendario escolar.',
+    created_at: new Date(baseTime - 1000).toISOString(),
+  };
+  const activeAfterNew = getActiveBannerNovedad(
+    [older, recent, brandNew],
+    loadDismissedNovedadIds(mem),
+    baseTime
+  );
+  assert.equal(activeAfterNew?.id, 'nov-3');
+
+  // Pasadas las 48h exactas de brandNew, el banner desaparece automáticamente
+  const after48h = baseTime + NOVEDAD_BANNER_DURATION_MS;
+  assert.equal(
+    getActiveBannerNovedad([older, recent, brandNew], [], after48h),
+    null
+  );
+});
+
+test('Novedades service integrates public.novedades in Supabase with schema fallback and localStorage backup', async () => {
+  const mem = createMemoryStorage();
+  const prevEnv = process.env.VITE_SUPABASE_URL;
+  const prevKey = process.env.VITE_SUPABASE_ANON_KEY;
+
+  try {
+    // 1. Modo local (sin Supabase): publicar, listar y eliminar en localStorage
+    setSupabaseNovedadesClientForTests(null);
+    setSupabaseEnvOverrideForTests({ url: '', anonKey: '' });
+
+    const localPub1 = await publishNovedad(
+      {
+        titulo: 'Aviso local 1',
+        texto: 'Primera novedad en modo local.',
+        createdAt: '2026-12-17T10:00:00.000Z',
+      },
+      mem
+    );
+    assert.equal(localPub1.ok, true);
+    assert.equal(localPub1.source, 'local');
+
+    const localPub2 = await publishNovedad(
+      {
+        texto: 'Segunda novedad más reciente.',
+        createdAt: '2026-12-17T11:30:00.000Z',
+      },
+      mem
+    );
+    assert.equal(localPub2.ok, true);
+
+    const localLoaded = await loadNovedades(mem);
+    assert.equal(localLoaded.source, 'local');
+    assert.equal(localLoaded.items.length, 2);
+    assert.equal(localLoaded.items[0].texto, 'Segunda novedad más reciente.');
+    assert.equal(localLoaded.items[1].titulo, 'Aviso local 1');
+
+    const localDel = await deleteNovedad(localPub1.item!.id, mem);
+    assert.equal(localDel.ok, true);
+    assert.equal(loadLocalNovedades(mem).length, 1);
+
+    // 2. Modo Supabase (`public.novedades`): select, insert con reintento sin columna `titulo`, delete y caché local
+    const remoteRows: Array<Record<string, unknown>> = [
+      {
+        id: 'sb-1',
+        titulo: 'Mantenimiento',
+        texto: 'Actualización completada.',
+        created_at: '2026-12-16T09:00:00.000Z',
+      },
+    ];
+    let insertedPayloads: Array<Record<string, unknown>> = [];
+    let simulateMissingTituloColumn = true;
+    let simulateOfflineSelect = false;
+
+    setSupabaseNovedadesClientForTests({
+      from: (table: string) => {
+        assert.equal(table, 'novedades');
+        return {
+          select: () => ({
+            order: async () => {
+              if (simulateOfflineSelect) {
+                return { data: null, error: { message: 'Failed to fetch' } };
+              }
+              return { data: [...remoteRows], error: null };
+            },
+          }),
+          insert: (values: Record<string, unknown>) => ({
+            select: () => ({
+              single: async () => {
+                insertedPayloads.push(values);
+                if (simulateMissingTituloColumn && 'titulo' in values) {
+                  return {
+                    data: null,
+                    error: {
+                      code: 'PGRST204',
+                      message: "Could not find the 'titulo' column of 'novedades' in the schema cache",
+                    },
+                  };
+                }
+                const created = {
+                  id: `sb-${remoteRows.length + 1}`,
+                  ...values,
+                };
+                remoteRows.unshift(created);
+                return { data: created, error: null };
+              },
+            }),
+          }),
+          delete: () => ({
+            eq: async (_col: string, val: string) => {
+              const idx = remoteRows.findIndex((r) => String(r.id) === val);
+              if (idx >= 0) remoteRows.splice(idx, 1);
+              return { error: null };
+            },
+          }),
+        };
+      },
+    });
+
+    const sbLoaded = await loadNovedades(mem);
+    assert.equal(sbLoaded.source, 'supabase');
+    assert.equal(sbLoaded.items.length, 1);
+    assert.equal(sbLoaded.items[0].id, 'sb-1');
+
+    // Publicar con `titulo` cuando la tabla remota no tiene columna `titulo`: reintenta y conserva el texto completo
+    const sbPub = await publishNovedad(
+      {
+        titulo: 'Novedad importante',
+        texto: 'Nuevo panel de novedades activo.',
+        createdAt: '2026-12-17T12:00:00.000Z',
+      },
+      mem
+    );
+    assert.equal(sbPub.ok, true);
+    assert.equal(sbPub.source, 'supabase');
+    assert.equal(insertedPayloads.length, 2);
+    assert.ok(sbPub.item!.texto.includes('Novedad importante'));
+    assert.ok(sbPub.item!.texto.includes('Nuevo panel de novedades activo.'));
+
+    // Si falla la conexión, `loadNovedades` devuelve automáticamente el respaldo en localStorage
+    simulateOfflineSelect = true;
+    const offlineFallback = await loadNovedades(mem);
+    assert.equal(offlineFallback.source, 'local');
+    assert.equal(offlineFallback.items.length, 2);
+
+    // Eliminar de Supabase actualiza también la caché local
+    simulateOfflineSelect = false;
+    const sbDel = await deleteNovedad('sb-1', mem);
+    assert.equal(sbDel.ok, true);
+    assert.equal(remoteRows.length, 1);
+    assert.equal(loadLocalNovedades(mem).length, 1);
+  } finally {
+    setSupabaseNovedadesClientForTests(null);
+    setSupabaseEnvOverrideForTests(null);
+    if (prevEnv !== undefined) process.env.VITE_SUPABASE_URL = prevEnv;
+    if (prevKey !== undefined) process.env.VITE_SUPABASE_ANON_KEY = prevKey;
+  }
+});
+
+test('Superadmin global directory queries Supabase public.user_data without user_id filter, extracts fallback school names from data, and reports errors/authenticated email for RLS diagnostics', async () => {
+  const superAdminId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const superAdminEmail = 'pablorenzogil@gmail.com';
+  const clientAId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const clientBId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+  let recordedTable = '';
+  let recordedSelectColumns = '';
+  let recordedOrderColumn = '';
+  let recordedOrderAscending: boolean | undefined;
+  let eqCalled = false;
+  let simulateError: { code?: string; message: string } | null = null;
+  let mockRows = [
+    {
+      user_id: clientAId,
+      usuario_email: 'ceiptincer@ceplus.app',
+      nombre_centro: 'CEIP Tincer',
+      updated_at: '2026-12-17T10:30:00.000Z',
+      data: {
+        version: 3,
+        activeSchoolId: 'sch-tincer',
+        currentUser: 'Directora (ceiptincer@ceplus.app)',
+        schools: [
+          {
+            id: 'sch-tincer',
+            name: 'CEIP Tincer',
+            city: 'Santa Cruz de Tenerife',
+            diners: { infantil: 40, primaria1: 80, primaria2: 70 },
+          },
+        ],
+      },
+    },
+    {
+      user_id: clientBId,
+      usuario_email: '',
+      nombre_centro: '',
+      updated_at: '2026-12-16T09:15:00.000Z',
+      data: {
+        version: 3,
+        activeSchoolId: 'sch-laguna',
+        currentUser: 'Dirección (ceiplaguna@ceplus.app)',
+        schools: [
+          {
+            id: 'sch-laguna',
+            name: 'CEIP La Laguna',
+            city: 'San Cristóbal de La Laguna',
+            diners: { infantil: 30, primaria1: 50, primaria2: 40 },
+          },
+        ],
+      },
+    },
+    {
+      user_id: superAdminId,
+      usuario_email: superAdminEmail,
+      nombre_centro: 'CEIP Admin',
+      updated_at: '2026-12-15T08:00:00.000Z',
+      data: {
+        version: 3,
+        activeSchoolId: 'sch-admin',
+        currentUser: `Superadmin (${superAdminEmail})`,
+        schools: [{ id: 'sch-admin', name: 'CEIP Admin', city: 'Tenerife', diners: { infantil: 10, primaria1: 20, primaria2: 20 } }],
+      },
+    },
+  ];
+
+  const mockClient: SupabaseUserDataClientLike = {
+    auth: {
+      async getUser() {
+        return {
+          data: { user: { id: superAdminId, email: superAdminEmail } },
+          error: null,
+        };
+      },
+    },
+    from(table: string) {
+      recordedTable = table;
+      return {
+        select(columns: string) {
+          recordedSelectColumns = columns;
+          return {
+            eq() {
+              eqCalled = true;
+              return {
+                async single() {
+                  return { data: null, error: null };
+                },
+              };
+            },
+            async order(column: string, options?: { ascending?: boolean }) {
+              recordedOrderColumn = column;
+              recordedOrderAscending = options?.ascending;
+              if (simulateError) {
+                return { data: null, error: simulateError };
+              }
+              return { data: mockRows, error: null };
+            },
+          };
+        },
+        async upsert() {
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  try {
+    setSupabaseDbClientForTests(mockClient);
+
+    const result = await fetchAllCloudUserDataRows();
+    assert.equal(result.ok, true);
+    assert.equal(result.isLocalMode, false);
+    assert.equal(recordedTable, 'user_data');
+    assert.equal(
+      recordedSelectColumns,
+      'user_id, usuario_email, nombre_centro, data, updated_at'
+    );
+    assert.equal(recordedOrderColumn, 'updated_at');
+    assert.equal(recordedOrderAscending, false);
+    assert.equal(eqCalled, false, 'Global query must NOT filter by user_id');
+    assert.equal(result.authenticatedEmail, superAdminEmail);
+    assert.equal(result.authenticatedUserId, superAdminId);
+    assert.equal(result.rows.length, 3);
+
+    // Fallback a data.schools y data.currentUser cuando nombre_centro / usuario_email están vacíos
+    assert.equal(extractCloudRowSchoolNames(result.rows[0]), 'CEIP Tincer');
+    assert.equal(extractCloudRowSchoolNames(result.rows[1]), 'CEIP La Laguna');
+    assert.equal(extractCloudRowEmail(result.rows[1]), 'ceiplaguna@ceplus.app');
+    const metaB = extractCloudRowSchoolMeta(result.rows[1]);
+    assert.equal(metaB.schoolName, 'CEIP La Laguna');
+    assert.equal(metaB.totalDiners, 120);
+    assert.equal(metaB.city, 'San Cristóbal de La Laguna');
+
+    // Identificación de la propia fila del Superadministrador
+    assert.equal(
+      isOwnCloudDirectoryRow(
+        result.rows[2],
+        { id: superAdminId, email: superAdminEmail },
+        result.authenticatedEmail,
+        result.authenticatedUserId
+      ),
+      true
+    );
+    assert.equal(
+      isOwnCloudDirectoryRow(
+        result.rows[0],
+        { id: superAdminId, email: superAdminEmail },
+        result.authenticatedEmail,
+        result.authenticatedUserId
+      ),
+      false
+    );
+
+    // Diagnóstico cuando solo llega 1 fila (propia del Superadmin)
+    mockRows = [mockRows[2]];
+    const singleRowRes = await fetchAllCloudUserDataRows();
+    assert.equal(singleRowRes.ok, true);
+    assert.equal(singleRowRes.rows.length, 1);
+    assert.equal(singleRowRes.authenticatedEmail, superAdminEmail);
+
+    // Diagnóstico ante error explícito de Supabase (p. ej. RLS)
+    simulateError = {
+      code: '42501',
+      message: 'permission denied for table user_data',
+    };
+    const errorRes = await fetchAllCloudUserDataRows();
+    assert.equal(errorRes.ok, false);
+    assert.equal(errorRes.error, 'permission denied for table user_data');
+    assert.equal(errorRes.authenticatedEmail, superAdminEmail);
+  } finally {
+    setSupabaseDbClientForTests(null);
+  }
+});
+
+test('Remote support mode ALWAYS saves upserts to client target_user_id (never Superadmin user_id), preserves client email, and strips employees per RGPD', async () => {
+  const mem = createMemoryStorage();
+  const superAdminId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const superAdminEmail = 'pablorenzogil@gmail.com';
+  const targetClientId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const targetClientEmail = 'ceiptincer@ceplus.app';
+
+  const upsertedRows: Array<Record<string, unknown>> = [];
+
+  const mockClient: SupabaseUserDataClientLike = {
+    auth: {
+      async getUser() {
+        return {
+          data: { user: { id: superAdminId, email: superAdminEmail } },
+          error: null,
+        };
+      },
+    },
+    from() {
+      return {
+        select() {
+          return {
+            async order() {
+              return { data: [], error: null };
+            },
+          };
+        },
+        async upsert(values) {
+          upsertedRows.push(values as unknown as Record<string, unknown>);
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  try {
+    setSupabaseDbClientForTests(mockClient);
+
+    const clientState = structuredClone(INITIAL_STATE);
+    clientState.schools[0].name = 'CEIP Tincer Editado Remoto';
+    clientState.schools[0].employees = [
+      {
+        id: 'emp-1',
+        fullName: 'Persona Confidencial',
+        dni: '12345678Z',
+        phone: '600111222',
+        hireDate: '2024-09-01',
+        category: 'Cocinero/a',
+        attachments: [],
+        incidents: [],
+      },
+    ];
+
+    const res = await saveCloudUserAppState(targetClientId, clientState, mem, {
+      userEmail: targetClientEmail,
+      fallbackSchoolName: 'CEIP Tincer Editado Remoto',
+      isSupportMode: true,
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(upsertedRows.length, 1);
+    assert.equal(
+      upsertedRows[0].user_id,
+      targetClientId,
+      'Must save under client target_user_id, NEVER Superadmin user_id'
+    );
+    assert.notEqual(upsertedRows[0].user_id, superAdminId);
+    assert.equal(upsertedRows[0].usuario_email, targetClientEmail);
+    assert.equal(upsertedRows[0].nombre_centro, 'CEIP Tincer Editado Remoto');
+
+    // RGPD: empleados eliminados antes de guardar en public.user_data
+    const serializedData = JSON.stringify(upsertedRows[0].data);
+    assert.equal(serializedData.includes('Persona Confidencial'), false);
+    assert.equal(serializedData.includes('12345678Z'), false);
+  } finally {
+    setSupabaseDbClientForTests(null);
+  }
+});
 
 

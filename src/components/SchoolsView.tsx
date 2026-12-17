@@ -1,23 +1,41 @@
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
+  Clock,
   Copy,
   ImageUp,
+  Info,
   KeyRound,
   LifeBuoy,
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChangeEvent,
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  extractCloudRowEmail,
+  extractCloudRowSchoolMeta,
+  fetchAllCloudUserDataRows,
+  isOwnCloudDirectoryRow,
+} from '../services/cloudStorageService';
 import {
   AuthUser,
+  CloudUserDataDirectoryRow,
   Ingredient,
-  ManagedUserRecord,
   Recipe,
   School,
   SchoolMenuTemplate,
@@ -36,11 +54,11 @@ interface SchoolsViewProps {
   autoOpenModalSignal?: number;
   openEditActiveSchoolSignal?: number;
   currentAuthUser?: AuthUser;
-  globalUsers?: ManagedUserRecord[];
   supportSession?: SupportSessionState | null;
   onSelectSchool: (id: string) => void;
-  onEnterSupportMode?: (user: ManagedUserRecord, schoolId?: string) => void;
+  onEnterRemoteCloudRow?: (row: CloudUserDataDirectoryRow) => void;
   onExitSupportMode?: () => void;
+  onCloudDirectoryCountChange?: (count: number) => void;
   onSaveSchool: (data: {
     id?: string;
     name: string;
@@ -57,6 +75,23 @@ interface SchoolsViewProps {
   onDeleteSchool: (id: string) => void;
   onCloneCatalogForSchool: (schoolId: string) => void;
   onRevertCatalogToShared: (schoolId: string) => void;
+}
+
+function formatCloudUpdatedAt(iso: string): string {
+  if (!iso || !iso.trim()) return 'Sin fecha';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat('es-ES', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(parsed);
+  } catch {
+    return parsed.toISOString();
+  }
 }
 
 interface SchoolFormState {
@@ -97,11 +132,11 @@ export function SchoolsView({
   autoOpenModalSignal = 0,
   openEditActiveSchoolSignal = 0,
   currentAuthUser,
-  globalUsers = [],
   supportSession = null,
   onSelectSchool,
-  onEnterSupportMode,
+  onEnterRemoteCloudRow,
   onExitSupportMode,
+  onCloudDirectoryCountChange,
   onSaveSchool,
   onDeleteSchool,
   onCloneCatalogForSchool,
@@ -111,95 +146,110 @@ export function SchoolsView({
   const lastSignalRef = useRef<number>(0);
   const lastEditActiveSignalRef = useRef<number>(0);
   const [globalSearch, setGlobalSearch] = useState('');
-  const [globalStatusFilter, setGlobalStatusFilter] = useState<
-    'all' | 'active' | 'inactive'
-  >('all');
+  const [cloudRows, setCloudRows] = useState<CloudUserDataDirectoryRow[]>([]);
+  const [cloudLoading, setCloudLoading] = useState<boolean>(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudIsLocalMode, setCloudIsLocalMode] = useState<boolean>(false);
+  const [supabaseAuthEmail, setSupabaseAuthEmail] = useState<string | null>(null);
+  const [supabaseAuthUserId, setSupabaseAuthUserId] = useState<string | null>(null);
+  const [hasFetchedCloud, setHasFetchedCloud] = useState<boolean>(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const isAdmin = currentAuthUser?.role === 'admin';
 
-  const globalDirectoryRows = useMemo(() => {
-    if (!isAdmin) return [];
-    const q = globalSearch.trim().toLowerCase();
-    const rows: Array<{
-      rowKey: string;
-      user: ManagedUserRecord;
-      schoolId?: string;
-      schoolName: string;
-      schoolCity?: string;
-      totalDiners: number;
-      isOwnAccount: boolean;
-      isActiveRemote: boolean;
-    }> = [];
-
-    for (const user of globalUsers) {
-      if (globalStatusFilter === 'active' && !user.active) continue;
-      if (globalStatusFilter === 'inactive' && user.active) continue;
-
-      const isOwnAccount = Boolean(
-        currentAuthUser && user.id === currentAuthUser.id
-      );
-
-      if (user.schools && user.schools.length > 0) {
-        for (const s of user.schools) {
-          const matchesQuery =
-            !q ||
-            s.name.toLowerCase().includes(q) ||
-            (s.city ?? '').toLowerCase().includes(q) ||
-            user.fullName.toLowerCase().includes(q) ||
-            user.email.toLowerCase().includes(q);
-          if (!matchesQuery) continue;
-
-          const isActiveRemote = Boolean(
-            supportSession &&
-              supportSession.targetUserId === user.id &&
-              (!supportSession.targetSchoolId ||
-                supportSession.targetSchoolId === s.id)
-          );
-
-          rows.push({
-            rowKey: `${user.id}:${s.id}`,
-            user,
-            schoolId: s.id,
-            schoolName: s.name,
-            schoolCity: s.city,
-            totalDiners: s.totalDiners ?? 0,
-            isOwnAccount,
-            isActiveRemote,
-          });
+  const loadCloudDirectory = useCallback(async () => {
+    if (!isAdmin) return;
+    setCloudLoading(true);
+    setCloudError(null);
+    try {
+      const res = await fetchAllCloudUserDataRows();
+      setCloudIsLocalMode(res.isLocalMode);
+      setSupabaseAuthEmail(res.authenticatedEmail);
+      setSupabaseAuthUserId(res.authenticatedUserId);
+      if (res.ok) {
+        setCloudRows(res.rows);
+        setCloudError(null);
+        if (!res.isLocalMode) {
+          onCloudDirectoryCountChange?.(res.rows.length);
         }
       } else {
-        const matchesQuery =
-          !q ||
-          user.fullName.toLowerCase().includes(q) ||
-          user.email.toLowerCase().includes(q);
-        if (!matchesQuery) continue;
-
-        const isActiveRemote = Boolean(
-          supportSession && supportSession.targetUserId === user.id
+        setCloudRows([]);
+        setCloudError(
+          res.error ||
+            'No se pudo obtener el listado global de public.user_data en Supabase.'
         );
-
-        rows.push({
-          rowKey: `${user.id}:empty`,
-          user,
-          schoolId: undefined,
-          schoolName: 'Sin centro configurado aún',
-          schoolCity: undefined,
-          totalDiners: 0,
-          isOwnAccount,
-          isActiveRemote,
-        });
       }
+    } finally {
+      setCloudLoading(false);
+      setHasFetchedCloud(true);
     }
-    return rows;
+  }, [isAdmin, onCloudDirectoryCountChange]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    void loadCloudDirectory();
+  }, [isAdmin, loadCloudDirectory]);
+
+  const enrichedCloudRows = useMemo(() => {
+    if (!isAdmin) return [];
+    return cloudRows.map((row) => {
+      const meta = extractCloudRowSchoolMeta(row);
+      const email = extractCloudRowEmail(row);
+      const isOwnAccount = isOwnCloudDirectoryRow(
+        row,
+        currentAuthUser,
+        supabaseAuthEmail,
+        supabaseAuthUserId
+      );
+      const isActiveRemote = Boolean(
+        supportSession && supportSession.targetUserId === row.user_id
+      );
+      return {
+        row,
+        schoolName: meta.schoolName,
+        hasConfiguredSchool: meta.hasConfiguredSchool,
+        schoolCount: meta.schoolCount,
+        schoolCity: meta.city,
+        totalDiners: meta.totalDiners,
+        email,
+        updatedAtLabel: formatCloudUpdatedAt(row.updated_at),
+        isOwnAccount,
+        isActiveRemote,
+      };
+    });
   }, [
     isAdmin,
-    globalUsers,
-    globalSearch,
-    globalStatusFilter,
+    cloudRows,
     currentAuthUser,
+    supabaseAuthEmail,
+    supabaseAuthUserId,
     supportSession,
   ]);
+
+  const filteredCloudRows = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return enrichedCloudRows;
+    return enrichedCloudRows.filter(
+      (item) =>
+        item.schoolName.toLowerCase().includes(q) ||
+        item.schoolCity.toLowerCase().includes(q) ||
+        item.email.toLowerCase().includes(q) ||
+        item.row.user_id.toLowerCase().includes(q)
+    );
+  }, [enrichedCloudRows, globalSearch]);
+
+  const otherAccountsCount = useMemo(
+    () => enrichedCloudRows.filter((item) => !item.isOwnAccount).length,
+    [enrichedCloudRows]
+  );
+
+  const diagnosticAuthEmail =
+    supabaseAuthEmail || currentAuthUser?.email || 'Sin correo detectado';
+  const showSparseDiagnostic =
+    hasFetchedCloud &&
+    !cloudLoading &&
+    !cloudError &&
+    (cloudRows.length === 0 || otherAccountsCount === 0);
   const [form, setForm] = useState<SchoolFormState>(createEmptySchoolForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [logoProcessing, setLogoProcessing] = useState(false);
@@ -364,8 +414,8 @@ export function SchoolsView({
         </button>
       </div>
 
-      {/* Directorio global de centros registrados en toda la plataforma (Superadministrador) */}
-      {isAdmin && globalUsers.length > 0 && (
+      {/* Control global de centros escolares (consulta directa a public.user_data en Supabase) */}
+      {isAdmin && (
         <section
           data-testid="superadmin-global-schools-directory"
           className="overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-xs"
@@ -373,15 +423,30 @@ export function SchoolsView({
           <div className="flex flex-col gap-3 border-b border-indigo-100 bg-indigo-50/70 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="font-display text-base font-bold text-indigo-950">
-                Directorio global de centros registrados ({globalDirectoryRows.length})
+                Control global de centros escolares ({cloudRows.length})
               </h2>
               <p className="mt-0.5 text-xs text-indigo-900/80">
-                Selecciona cualquier colegio de otro usuario para entrar en Modo Soporte Remoto y asistir en su planificación, calendario, recetas, normativa o pedidos.
+                Listado directo de todas las cuentas guardadas en la nube (Supabase). Entra en modo soporte remoto para revisar o editar menús, recetario, normativa y pedidos de cualquier centro.
               </p>
             </div>
-            <div className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-[11px] font-medium text-indigo-950 shrink-0">
-              <Lock className="h-3.5 w-3.5 text-rose-700 shrink-0" aria-hidden="true" />
-              <span>RGPD: el módulo de Empleados queda siempre bloqueado en centros ajenos</span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-[11px] font-medium text-indigo-950">
+                <Lock className="h-3.5 w-3.5 text-rose-700 shrink-0" aria-hidden="true" />
+                <span>RGPD: Empleados siempre bloqueado en remoto</span>
+              </div>
+              <button
+                type="button"
+                data-testid="refresh-global-schools-btn"
+                onClick={() => void loadCloudDirectory()}
+                disabled={cloudLoading}
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-950 transition-colors hover:bg-indigo-100/70 disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${cloudLoading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {cloudLoading ? 'Actualizando...' : 'Actualizar listado'}
+              </button>
             </div>
           </div>
 
@@ -394,112 +459,220 @@ export function SchoolsView({
               <input
                 type="search"
                 data-testid="global-schools-search-input"
-                aria-label="Buscar colegio o usuario titular"
+                aria-label="Buscar centro escolar o correo del usuario"
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
-                placeholder="Buscar por nombre del colegio, localidad o correo del titular..."
+                placeholder="Buscar por nombre del centro, localidad o correo..."
                 className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-700/15"
               />
             </div>
 
-            <div className="flex items-center gap-2">
-              <select
-                aria-label="Filtrar estado de cuenta"
-                value={globalStatusFilter}
-                onChange={(e) =>
-                  setGlobalStatusFilter(
-                    e.target.value as 'all' | 'active' | 'inactive'
-                  )
-                }
-                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
-              >
-                <option value="all">Estado: Todos</option>
-                <option value="active">Solo cuentas activas</option>
-                <option value="inactive">Solo desactivadas</option>
-              </select>
+            <div className="text-[11px] text-slate-500">
+              {cloudLoading
+                ? 'Consultando cuentas en Supabase...'
+                : `${otherAccountsCount} ${
+                    otherAccountsCount === 1 ? 'cuenta de centro' : 'cuentas de centros'
+                  } · ${cloudRows.length} ${
+                    cloudRows.length === 1 ? 'registro total' : 'registros totales'
+                  }`}
             </div>
           </div>
+
+          {/* Diagnóstico visible ante error de consulta a Supabase */}
+          {cloudError && (
+            <div
+              data-testid="global-schools-error-banner"
+              role="alert"
+              className="mx-5 my-4 flex flex-col gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-950 sm:flex-row sm:items-start sm:justify-between"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-semibold text-rose-900">
+                    Error al consultar las cuentas en Supabase (public.user_data)
+                  </p>
+                  <p className="break-words font-mono text-[11px] text-rose-800">
+                    {cloudError}
+                  </p>
+                  <p className="text-[11px] text-rose-900/80">
+                    Correo autenticado actualmente:{' '}
+                    <span className="font-mono font-semibold">
+                      {diagnosticAuthEmail}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadCloudDirectory()}
+                className="inline-flex items-center gap-1.5 self-start rounded-md border border-rose-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-rose-900 hover:bg-rose-100 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                Reintentar
+              </button>
+            </div>
+          )}
+
+          {/* Aviso discreto de diagnóstico cuando la consulta devuelve 0 filas o solo la cuenta del Superadmin */}
+          {showSparseDiagnostic && (
+            <div
+              data-testid="global-schools-rls-diagnostic"
+              role="status"
+              className="mx-5 my-3 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950"
+            >
+              <Info
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-1">
+                {cloudIsLocalMode ? (
+                  <>
+                    <p className="font-semibold text-amber-950">
+                      Entorno local sin conexión a Supabase
+                    </p>
+                    <p className="text-[11px] text-amber-900/90">
+                      Este listado consulta directamente la tabla{' '}
+                      <code className="font-mono font-semibold">public.user_data</code>{' '}
+                      de Supabase sin leer datos locales. Sesión iniciada como{' '}
+                      <span
+                        data-testid="global-schools-auth-email"
+                        className="font-mono font-semibold text-amber-950"
+                      >
+                        {diagnosticAuthEmail}
+                      </span>
+                      .
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-semibold text-amber-950">
+                      {cloudRows.length === 0
+                        ? 'Supabase ha devuelto 0 cuentas en public.user_data.'
+                        : 'Supabase solo ha devuelto 1 fila (tu propia cuenta de Superadministrador).'}
+                    </p>
+                    <p className="text-[11px] text-amber-900/90">
+                      Si esperabas ver otros centros registrados, comprueba que la política RLS de lectura global en{' '}
+                      <code className="font-mono font-semibold">public.user_data</code>{' '}
+                      coincida exactamente con el correo con el que estás autenticado:{' '}
+                      <span
+                        data-testid="global-schools-auth-email"
+                        className="rounded bg-amber-100 px-1.5 py-0.5 font-mono font-semibold text-amber-950"
+                      >
+                        {diagnosticAuthEmail}
+                      </span>
+                      {supabaseAuthEmail &&
+                        currentAuthUser?.email &&
+                        supabaseAuthEmail.toLowerCase() !==
+                          currentAuthUser.email.toLowerCase() && (
+                          <span className="ml-1 text-amber-900">
+                            (perfil local: <span className="font-mono">{currentAuthUser.email}</span>)
+                          </span>
+                        )}
+                      .
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
               <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-5 py-2.5">Centro escolar</th>
-                  <th className="px-4 py-2.5">Usuario titular</th>
-                  <th className="px-4 py-2.5">Comensales</th>
-                  <th className="px-4 py-2.5">Estado</th>
-                  <th className="px-5 py-2.5 text-right">Soporte / Acceso</th>
+                  <th className="px-4 py-2.5">Usuario (email)</th>
+                  <th className="px-4 py-2.5">Última actualización</th>
+                  <th className="px-5 py-2.5 text-right">Soporte remoto</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
-                {globalDirectoryRows.length === 0 ? (
+                {cloudLoading && cloudRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={4}
                       className="px-5 py-6 text-center text-xs text-slate-500"
                     >
-                      No se encontraron centros con los criterios de búsqueda actuales.
+                      Cargando centros registrados desde Supabase...
+                    </td>
+                  </tr>
+                ) : filteredCloudRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={4}
+                      className="px-5 py-6 text-center text-xs text-slate-500"
+                    >
+                      {globalSearch.trim()
+                        ? 'No se encontraron cuentas con los criterios de búsqueda actuales.'
+                        : 'No hay registros de centros disponibles en este momento.'}
                     </td>
                   </tr>
                 ) : (
-                  globalDirectoryRows.map((row) => (
+                  filteredCloudRows.map((item) => (
                     <tr
-                      key={row.rowKey}
-                      data-testid={`global-school-row-${row.user.id}`}
+                      key={item.row.user_id}
+                      data-testid={`global-school-row-${item.row.user_id}`}
                       className={
-                        row.isActiveRemote
-                          ? 'bg-amber-50/70'
-                          : 'hover:bg-slate-50/70'
+                        item.isActiveRemote
+                          ? 'bg-amber-50/80'
+                          : item.isOwnAccount
+                            ? 'bg-slate-50/70'
+                            : 'hover:bg-slate-50/70'
                       }
                     >
                       <td className="px-5 py-3">
-                        <div className="font-semibold text-slate-900">
-                          {row.schoolName}
+                        <div
+                          className={`font-semibold ${
+                            item.hasConfiguredSchool
+                              ? 'text-slate-900'
+                              : 'italic text-slate-500'
+                          }`}
+                        >
+                          {item.schoolName}
                         </div>
-                        {row.schoolCity && (
-                          <div className="text-[11px] text-slate-500">
-                            {row.schoolCity}
+                        {(item.schoolCity || item.totalDiners > 0 || item.schoolCount > 1) && (
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {[
+                              item.schoolCity,
+                              item.totalDiners > 0
+                                ? `${item.totalDiners} comensales/día`
+                                : '',
+                              item.schoolCount > 1
+                                ? `${item.schoolCount} centros`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </div>
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-800">
-                          {row.user.fullName}
-                          {row.isOwnAccount && (
-                            <span className="ml-1.5 text-[11px] font-semibold text-indigo-700">
-                              (Tu cuenta)
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                          <span>{item.email || 'Sin correo en columna'}</span>
+                          {item.isOwnAccount && (
+                            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                              Tu cuenta · Superadmin
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          {row.user.email}
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                          ID: {item.row.user_id}
                         </div>
                       </td>
-                      <td className="px-4 py-3 font-mono tabular-nums text-slate-700">
-                        {row.totalDiners > 0 ? `${row.totalDiners}/día` : '—'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                            row.user.active
-                              ? 'text-emerald-800'
-                              : 'text-red-700'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              row.user.active ? 'bg-emerald-600' : 'bg-red-500'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          {row.user.active ? 'Activo' : 'Desactivado'}
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 text-[11px]">
+                          <Clock className="h-3 w-3 text-slate-400 shrink-0" aria-hidden="true" />
+                          {item.updatedAtLabel}
                         </span>
                       </td>
                       <td className="px-5 py-3 text-right">
-                        {row.isActiveRemote ? (
+                        {item.isActiveRemote ? (
                           <div className="inline-flex items-center gap-2">
                             <span className="text-[11px] font-semibold text-amber-900">
-                              Editando en soporte
+                              Editando en remoto
                             </span>
                             {onExitSupportMode && (
                               <button
@@ -507,42 +680,40 @@ export function SchoolsView({
                                 onClick={onExitSupportMode}
                                 className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
                               >
-                                Salir
+                                Volver a mi cuenta
                               </button>
                             )}
                           </div>
-                        ) : row.isOwnAccount ? (
+                        ) : item.isOwnAccount ? (
                           supportSession && onExitSupportMode ? (
                             <button
                               type="button"
                               onClick={onExitSupportMode}
                               className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap"
                             >
-                              Volver a mi espacio
+                              Volver a mi cuenta
                             </button>
-                          ) : row.schoolId ? (
+                          ) : schools[0] ? (
                             <button
                               type="button"
-                              onClick={() => onSelectSchool(row.schoolId!)}
+                              onClick={() => onSelectSchool(schools[0].id)}
                               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                             >
                               Abrir mi centro
                             </button>
                           ) : (
-                            <span className="text-[11px] text-slate-400">—</span>
+                            <span className="text-[11px] text-slate-400">Tu espacio</span>
                           )
                         ) : (
-                          onEnterSupportMode && (
+                          onEnterRemoteCloudRow && (
                             <button
                               type="button"
-                              data-testid={`remote-support-btn-${row.user.id}`}
-                              onClick={() =>
-                                onEnterSupportMode(row.user, row.schoolId)
-                              }
+                              data-testid={`remote-support-btn-${item.row.user_id}`}
+                              onClick={() => onEnterRemoteCloudRow(item.row)}
                               className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-800 whitespace-nowrap"
                             >
                               <LifeBuoy className="h-3.5 w-3.5" aria-hidden="true" />
-                              Inspeccionar / Editar en remoto
+                              Entrar en remoto
                             </button>
                           )
                         )}

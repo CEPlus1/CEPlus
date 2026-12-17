@@ -40,6 +40,7 @@ import {
   getMenuFormatOption,
   getMenuFormatTemplateHtml,
 } from './menuFormatTemplates';
+import { formatSecondWithSideDish } from './sideDishUtils';
 import { getHolidayDisplayMeta } from './spanishSchoolCalendar';
 import { escapeHtml } from './technicalSheetTemplate';
 
@@ -281,6 +282,7 @@ function buildHolidayBlockHtml(holiday: HolidayEntry): string {
 function buildDayContentHtml(params: {
   primero?: Recipe;
   segundo?: Recipe;
+  guarnicion?: Recipe;
   postre?: Recipe;
   holiday?: HolidayEntry;
   ingredientsMap: Map<string, Ingredient>;
@@ -288,7 +290,9 @@ function buildDayContentHtml(params: {
   if (params.holiday) {
     return buildHolidayBlockHtml(params.holiday);
   }
-  const hasAny = Boolean(params.primero || params.segundo || params.postre);
+  const hasAny = Boolean(
+    params.primero || params.segundo || params.guarnicion || params.postre
+  );
   if (!hasAny) {
     return `<div style="padding:24px 8px;text-align:center;color:#94a3b8;font-size:12px;font-style:italic;">Sin menú asignado para este día</div>`;
   }
@@ -297,21 +301,55 @@ function buildDayContentHtml(params: {
     courseClass: string,
     iconSvg: string,
     label: string,
-    recipe?: Recipe
+    displayName: string,
+    allergens: AllergenId[]
   ) => {
-    const allergens = recipe ? getRecipeAllergens(recipe, params.ingredientsMap) : [];
+    const hasDish = Boolean(displayName);
     const iconsHtml = renderDishAllergenIconsHtml(allergens, 18);
     return `<div class="course-block">
       <div class="course-label ${courseClass}">${iconSvg}<span>${label}</span></div>
-      <div class="course-dish${recipe ? '' : ' empty'}">${escapeHtml(recipe?.name ?? 'Sin asignar')}</div>
+      <div class="course-dish${hasDish ? '' : ' empty'}">${escapeHtml(displayName || 'Sin asignar')}</div>
       ${iconsHtml}
     </div>`;
   };
 
+  const primeroAllergens = params.primero
+    ? getRecipeAllergens(params.primero, params.ingredientsMap)
+    : [];
+  const segundoAllergens = Array.from(
+    new Set([
+      ...(params.segundo ? getRecipeAllergens(params.segundo, params.ingredientsMap) : []),
+      ...(params.guarnicion
+        ? getRecipeAllergens(params.guarnicion, params.ingredientsMap)
+        : []),
+    ])
+  );
+  const postreAllergens = params.postre
+    ? getRecipeAllergens(params.postre, params.ingredientsMap)
+    : [];
+
   return (
-    renderCourseSnippet('course-primero', COURSE_MINI_ICONS_SVG.primero, 'Primero', params.primero) +
-    renderCourseSnippet('course-segundo', COURSE_MINI_ICONS_SVG.segundo, 'Segundo', params.segundo) +
-    renderCourseSnippet('course-postre', COURSE_MINI_ICONS_SVG.postre, 'Postre', params.postre)
+    renderCourseSnippet(
+      'course-primero',
+      COURSE_MINI_ICONS_SVG.primero,
+      'Primero',
+      params.primero?.name ?? '',
+      primeroAllergens
+    ) +
+    renderCourseSnippet(
+      'course-segundo',
+      COURSE_MINI_ICONS_SVG.segundo,
+      'Segundo',
+      formatSecondWithSideDish(params.segundo?.name, params.guarnicion?.name),
+      segundoAllergens
+    ) +
+    renderCourseSnippet(
+      'course-postre',
+      COURSE_MINI_ICONS_SVG.postre,
+      'Postre',
+      params.postre?.name ?? '',
+      postreAllergens
+    )
   );
 }
 
@@ -322,6 +360,8 @@ interface DayComputedData {
   holiday?: HolidayEntry;
   primero?: Recipe;
   segundo?: Recipe;
+  guarnicion?: Recipe;
+  segundoDisplayName: string;
   postre?: Recipe;
   primeroAllergens: AllergenId[];
   segundoAllergens: AllergenId[];
@@ -353,12 +393,12 @@ function buildWeeklyMenuTableRowsHtml(daysData: DayComputedData[]): string {
             return `<td rowspan="3" class="${holidayClass}" data-day="${day.dayKey}">${buildHolidayBlockHtml(day.holiday)}</td>`;
           }
 
-          const recipe =
+          const displayName =
             course.key === 'primero'
-              ? day.primero
+              ? day.primero?.name ?? ''
               : course.key === 'segundo'
-                ? day.segundo
-                : day.postre;
+                ? day.segundoDisplayName
+                : day.postre?.name ?? '';
           const allergens =
             course.key === 'primero'
               ? day.primeroAllergens
@@ -366,7 +406,7 @@ function buildWeeklyMenuTableRowsHtml(daysData: DayComputedData[]): string {
                 ? day.segundoAllergens
                 : day.postreAllergens;
 
-          const dishTitleHtml = `<div class="dish-title-wrap"><div class="dish-title${recipe ? '' : ' empty'}">${escapeHtml(recipe?.name ?? 'Sin asignar')}</div></div>`;
+          const dishTitleHtml = `<div class="dish-title-wrap"><div class="dish-title${displayName ? '' : ' empty'}">${escapeHtml(displayName || 'Sin asignar')}</div></div>`;
           const allergenIconsHtml = renderDishAllergenIconsHtml(allergens, 19);
 
           return `<td class="dish-cell ceplus-school-day" data-day="${day.dayKey}" data-course="${course.key}"><div class="dish-cell-inner">${dishTitleHtml}${allergenIconsHtml}</div></td>`;
@@ -413,10 +453,10 @@ function buildWeeklyMenuCardsHtml(daysData: DayComputedData[]): string {
         key: 'primero' | 'segundo' | 'postre',
         label: string,
         iconSvg: string,
-        recipe: Recipe | undefined,
+        displayName: string,
         allergens: AllergenId[]
       ) => {
-        const dishTitleHtml = `<div class="dish-title-wrap"><div class="dish-title${recipe ? '' : ' empty'}">${escapeHtml(recipe?.name ?? 'Sin asignar')}</div></div>`;
+        const dishTitleHtml = `<div class="dish-title-wrap"><div class="dish-title${displayName ? '' : ' empty'}">${escapeHtml(displayName || 'Sin asignar')}</div></div>`;
         const iconsHtml = renderDishAllergenIconsHtml(allergens, 19);
         return `<div class="card-course-slot card-course-${key}" data-course="${key}">
           <div class="card-course-label">${iconSvg}<span>${label}</span></div>
@@ -428,9 +468,9 @@ function buildWeeklyMenuCardsHtml(daysData: DayComputedData[]): string {
       };
 
       const bodyHtml = `<div class="day-card-body">
-        ${renderSlot('primero', 'Primero', COURSE_CARTOON_ILLUSTRATIONS_SVG.primero, day.primero, day.primeroAllergens)}
-        ${renderSlot('segundo', 'Segundo', COURSE_CARTOON_ILLUSTRATIONS_SVG.segundo, day.segundo, day.segundoAllergens)}
-        ${renderSlot('postre', 'Postre', COURSE_CARTOON_ILLUSTRATIONS_SVG.postre, day.postre, day.postreAllergens)}
+        ${renderSlot('primero', 'Primero', COURSE_CARTOON_ILLUSTRATIONS_SVG.primero, day.primero?.name ?? '', day.primeroAllergens)}
+        ${renderSlot('segundo', 'Segundo', COURSE_CARTOON_ILLUSTRATIONS_SVG.segundo, day.segundoDisplayName, day.segundoAllergens)}
+        ${renderSlot('postre', 'Postre', COURSE_CARTOON_ILLUSTRATIONS_SVG.postre, day.postre?.name ?? '', day.postreAllergens)}
       </div>`;
 
       return `<article class="day-card day-card-${day.dayKey}" data-day="${day.dayKey}">
@@ -930,10 +970,25 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
 
     const primero = dayMenu?.primeroId ? recipesMap.get(dayMenu.primeroId) : undefined;
     const segundo = dayMenu?.segundoId ? recipesMap.get(dayMenu.segundoId) : undefined;
+    const guarnicion = dayMenu?.guarnicionId
+      ? recipesMap.get(dayMenu.guarnicionId)
+      : undefined;
     const postre = dayMenu?.postreId ? recipesMap.get(dayMenu.postreId) : undefined;
 
+    const segundoDisplayName = formatSecondWithSideDish(
+      segundo?.name,
+      guarnicion?.name
+    );
+
     const primeroAllergens = !holiday && primero ? getRecipeAllergens(primero, ingredientsMap) : [];
-    const segundoAllergens = !holiday && segundo ? getRecipeAllergens(segundo, ingredientsMap) : [];
+    const segundoAllergens = !holiday
+      ? Array.from(
+          new Set([
+            ...(segundo ? getRecipeAllergens(segundo, ingredientsMap) : []),
+            ...(guarnicion ? getRecipeAllergens(guarnicion, ingredientsMap) : []),
+          ])
+        )
+      : [];
     const postreAllergens = !holiday && postre ? getRecipeAllergens(postre, ingredientsMap) : [];
 
     for (const a of [...primeroAllergens, ...segundoAllergens, ...postreAllergens]) {
@@ -955,6 +1010,8 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
       holiday,
       primero,
       segundo,
+      guarnicion,
+      segundoDisplayName,
       postre,
       primeroAllergens,
       segundoAllergens,
@@ -962,7 +1019,7 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
     });
 
     const allergens = buildDayAllergensSummary(
-      [primero, segundo, postre],
+      [primero, segundo, guarnicion, postre],
       ingredientsMap
     );
 
@@ -979,6 +1036,7 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
       replacements[`{{${dayKey}_clase}}`] = holidayMeta.exportCellClass;
       replacements[`{{${dayKey}_primero}}`] = holidayInlineHtml;
       replacements[`{{${dayKey}_segundo}}`] = escapeHtml(reasonText);
+      replacements[`{{${dayKey}_guarnicion}}`] = '';
       replacements[`{{${dayKey}_postre}}`] = 'Sin servicio de comedor';
       replacements[`{{${dayKey}_alergenos}}`] = 'Sin servicio';
       replacements[`{{${dayKey}_contenido}}`] = buildHolidayBlockHtml(holiday);
@@ -989,8 +1047,11 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
         primero?.name ?? 'Sin asignar'
       )}${renderDishAllergenIconsHtml(primeroAllergens, 18)}`;
       replacements[`{{${dayKey}_segundo}}`] = `${escapeHtml(
-        segundo?.name ?? 'Sin asignar'
+        segundoDisplayName || 'Sin asignar'
       )}${renderDishAllergenIconsHtml(segundoAllergens, 18)}`;
+      replacements[`{{${dayKey}_guarnicion}}`] = escapeHtml(
+        guarnicion?.name ?? 'Sin guarnición'
+      );
       replacements[`{{${dayKey}_postre}}`] = `${escapeHtml(
         postre?.name ?? 'Sin asignar'
       )}${renderDishAllergenIconsHtml(postreAllergens, 18)}`;
@@ -998,6 +1059,7 @@ export function renderWeeklyMenuHtml(params: RenderWeeklyMenuParams): string {
       replacements[`{{${dayKey}_contenido}}`] = buildDayContentHtml({
         primero,
         segundo,
+        guarnicion,
         postre,
         ingredientsMap,
       });
@@ -1064,7 +1126,9 @@ export function buildWeeklyMenuPlainTextSummary(params: {
 
     const dayMenu = weekMenu.days[dayDef.id];
     const p = dayMenu?.primeroId ? recipesMap.get(dayMenu.primeroId)?.name : 'Sin asignar';
-    const s = dayMenu?.segundoId ? recipesMap.get(dayMenu.segundoId)?.name : 'Sin asignar';
+    const sRaw = dayMenu?.segundoId ? recipesMap.get(dayMenu.segundoId)?.name : undefined;
+    const gRaw = dayMenu?.guarnicionId ? recipesMap.get(dayMenu.guarnicionId)?.name : undefined;
+    const s = formatSecondWithSideDish(sRaw, gRaw) || 'Sin asignar';
     const d = dayMenu?.postreId ? recipesMap.get(dayMenu.postreId)?.name : 'Sin asignar';
     lines.push(`- ${dateStr}: 1.º ${p} | 2.º ${s} | Postre: ${d}`);
   }

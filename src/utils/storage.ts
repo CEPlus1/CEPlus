@@ -60,7 +60,9 @@ interface LegacyStateShape {
 }
 
 function hasAnyDish(day?: DayMenu | null): boolean {
-  return Boolean(day && (day.primeroId || day.segundoId || day.postreId));
+  return Boolean(
+    day && (day.primeroId || day.segundoId || day.guarnicionId || day.postreId)
+  );
 }
 
 /**
@@ -87,6 +89,7 @@ export function convertLegacyWeeksToDateMap(
         map[key] = {
           primeroId: dayMenu.primeroId ?? null,
           segundoId: dayMenu.segundoId ?? null,
+          guarnicionId: dayMenu.guarnicionId ?? null,
           postreId: dayMenu.postreId ?? null,
         };
       }

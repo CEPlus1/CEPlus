@@ -573,6 +573,86 @@ export const INITIAL_RECIPES: Recipe[] = [
       'Abatimiento de bechamel de 65 °C a < 10 °C en menos de 2 h. Control de compuestos polares del aceite (< 25%) y temperatura fritura <= 180 °C.',
   },
 
+  // GUARNICIONES
+  {
+    id: 'rec-guarn-ensalada-variada',
+    name: 'Ensalada variada de lechuga y zanahoria',
+    course: 'Guarnición',
+    mainGroup: 'Verdura',
+    technique: 'Crudo',
+    ingredients: [
+      { ingredientId: 'ing-lechuga', grams: { infantil: 30, primaria1: 40, primaria2: 50 } },
+      { ingredientId: 'ing-zanahoria', grams: { infantil: 20, primaria1: 25, primaria2: 30 } },
+      { ingredientId: 'ing-aove', grams: { infantil: 4, primaria1: 5, primaria2: 6 } },
+    ],
+    steps:
+      '1. Lavar y desinfectar las hojas de lechuga en pila exclusiva de vegetales con agua potable.\n2. Pelar y rallar la zanahoria fresca.\n3. Escurrir bien, mezclar y aliñar con AOVE momentos antes del servicio.',
+    appccNotes:
+      'Desinfección alimentaria de vegetales de consumo en crudo y aclarado abundante con agua potable. Mantener refrigerado <= 4 °C hasta el pase.',
+  },
+  {
+    id: 'rec-guarn-ensalada-verde',
+    name: 'Ensalada fresca de hojas verdes y cebolla tierna',
+    course: 'Guarnición',
+    mainGroup: 'Verdura',
+    technique: 'Crudo',
+    ingredients: [
+      { ingredientId: 'ing-lechuga', grams: { infantil: 35, primaria1: 45, primaria2: 55 } },
+      { ingredientId: 'ing-cebolla', grams: { infantil: 8, primaria1: 10, primaria2: 12 } },
+      { ingredientId: 'ing-aove', grams: { infantil: 4, primaria1: 5, primaria2: 6 } },
+    ],
+    steps:
+      '1. Lavar, higienizar y trocear la lechuga fresca.\n2. Cortar la cebolla tierna en juliana muy fina.\n3. Aliñar con aceite de oliva virgen extra justo antes de servir.',
+    appccNotes:
+      'Zona exclusiva de preparación en frío (<= 12 °C). Conservación en cámara <= 4 °C y servicio inmediato.',
+  },
+  {
+    id: 'rec-guarn-verduras-salteadas',
+    name: 'Verduras salteadas de temporada',
+    course: 'Guarnición',
+    mainGroup: 'Verdura',
+    technique: 'Plancha',
+    ingredients: [
+      { ingredientId: 'ing-calabacin', grams: { infantil: 35, primaria1: 45, primaria2: 55 } },
+      { ingredientId: 'ing-zanahoria', grams: { infantil: 25, primaria1: 35, primaria2: 40 } },
+      { ingredientId: 'ing-aove', grams: { infantil: 4, primaria1: 5, primaria2: 6 } },
+    ],
+    steps:
+      '1. Lavar y cortar el calabacín y la zanahoria en bastones o medias lunas homogéneas.\n2. Saltear a fuego medio con AOVE hasta lograr textura tierna y al dente.\n3. Servir caliente como guarnición de carnes, pescados o huevos.',
+    appccNotes:
+      'Temperatura de cocción >= 75 °C y mantenimiento en mesa caliente >= 65 °C hasta el servicio.',
+  },
+  {
+    id: 'rec-guarn-papas-arrugadas',
+    name: 'Papas arrugadas al horno',
+    course: 'Guarnición',
+    mainGroup: 'Cereal/Patata',
+    technique: 'Horno',
+    ingredients: [
+      { ingredientId: 'ing-patata', grams: { infantil: 55, primaria1: 70, primaria2: 85 } },
+      { ingredientId: 'ing-aove', grams: { infantil: 3, primaria1: 4, primaria2: 5 } },
+    ],
+    steps:
+      '1. Lavar bien las papas pequeñas con piel cepillando restos de tierra.\n2. Cocer al vapor o asar al horno con un toque de AOVE y mínima sal yodada hasta que estén tiernas.\n3. Servir calientes acompañando pescados o carnes.',
+    appccNotes:
+      'Lavado exhaustivo previo a la cocción. Centro térmico >= 75 °C y mantenimiento en caliente >= 65 °C.',
+  },
+  {
+    id: 'rec-guarn-arroz-blanco',
+    name: 'Arroz blanco aromático',
+    course: 'Guarnición',
+    mainGroup: 'Cereal/Patata',
+    technique: 'Guiso',
+    ingredients: [
+      { ingredientId: 'ing-arroz', grams: { infantil: 25, primaria1: 35, primaria2: 45 } },
+      { ingredientId: 'ing-aove', grams: { infantil: 3, primaria1: 4, primaria2: 5 } },
+    ],
+    steps:
+      '1. Enjuagar ligeramente el arroz y rehogar con AOVE.\n2. Cocer en agua hirviendo (proporción 1:2) durante 15-16 minutos hasta que quede suelto.\n3. Reposar 3 minutos tapado antes de emplatar como guarnición.',
+    appccNotes:
+      'Mantener a temperatura >= 65 °C tras la cocción. No conservar arroz cocido a temperatura ambiente (riesgo Bacillus cereus).',
+  },
+
   // POSTRES
   {
     id: 'rec-manzana',
@@ -700,11 +780,11 @@ export const INITIAL_RULES: RegulatoryRule[] = [
 
 function createEmptyDays(): Record<DayOfWeek, DayMenu> {
   return {
-    lunes: { primeroId: null, segundoId: null, postreId: null },
-    martes: { primeroId: null, segundoId: null, postreId: null },
-    miercoles: { primeroId: null, segundoId: null, postreId: null },
-    jueves: { primeroId: null, segundoId: null, postreId: null },
-    viernes: { primeroId: null, segundoId: null, postreId: null },
+    lunes: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+    martes: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+    miercoles: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+    jueves: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
+    viernes: { primeroId: null, segundoId: null, guarnicionId: null, postreId: null },
   };
 }
 
@@ -713,34 +793,39 @@ export const INITIAL_WEEKS: WeekMenu[] = [
     weekIndex: 0,
     label: 'Semana 1',
     days: {
-      // Lunes: Legumbre + Carne blanca + Fruta
+      // Lunes: Legumbre + Carne blanca + Ensalada + Fruta
       lunes: {
         primeroId: 'rec-lentejas',
         segundoId: 'rec-pollo-plancha',
+        guarnicionId: 'rec-guarn-ensalada-variada',
         postreId: 'rec-manzana',
       },
-      // Martes: Verdura + Pescado azul + Fruta
+      // Martes: Verdura + Pescado azul (ya lleva ensalada) + Fruta
       martes: {
         primeroId: 'rec-crema-calabacin',
         segundoId: 'rec-caballa-plancha',
+        guarnicionId: null,
         postreId: 'rec-naranja',
       },
-      // Miércoles: Cereal/Patata + Huevo + Fruta
+      // Miércoles: Cereal/Patata + Huevo + Ensalada verde + Fruta
       miercoles: {
         primeroId: 'rec-macarrones',
         segundoId: 'rec-tortilla-patata',
+        guarnicionId: 'rec-guarn-ensalada-verde',
         postreId: 'rec-platano',
       },
-      // Jueves: Legumbre + Pescado blanco + Yogur
+      // Jueves: Legumbre + Pescado blanco + Papas arrugadas + Yogur
       jueves: {
         primeroId: 'rec-garbanzos',
         segundoId: 'rec-merluza-horno',
+        guarnicionId: 'rec-guarn-papas-arrugadas',
         postreId: 'rec-yogur',
       },
-      // Viernes: Cereal/Patata + Carne roja + Fruta
+      // Viernes: Cereal/Patata + Carne roja + Verduras salteadas + Fruta
       viernes: {
         primeroId: 'rec-arroz-verduras',
         segundoId: 'rec-ternera-guisada',
+        guarnicionId: 'rec-guarn-verduras-salteadas',
         postreId: 'rec-manzana',
       },
     },

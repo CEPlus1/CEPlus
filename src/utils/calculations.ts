@@ -189,9 +189,12 @@ export function calculateDayMenuCost(
   average: number;
   hasAnyDish: boolean;
 } {
-  const ids = [dayMenu.primeroId, dayMenu.segundoId, dayMenu.postreId].filter(
-    (id): id is string => Boolean(id)
-  );
+  const ids = [
+    dayMenu.primeroId,
+    dayMenu.segundoId,
+    dayMenu.guarnicionId,
+    dayMenu.postreId,
+  ].filter((id): id is string => Boolean(id));
   if (ids.length === 0) {
     return { infantil: 0, primaria1: 0, primaria2: 0, average: 0, hasAnyDish: false };
   }
@@ -291,9 +294,12 @@ export function calculateProcurementExplosion(
     // Ignorar días festivos o no lectivos en el cálculo de pedidos
     if (week.holidayDays?.[dayId]) continue;
     const day = week.days[dayId];
-    const dishIds = [day.primeroId, day.segundoId, day.postreId].filter(
-      (x): x is string => Boolean(x)
-    );
+    const dishIds = [
+      day.primeroId,
+      day.segundoId,
+      day.guarnicionId,
+      day.postreId,
+    ].filter((x): x is string => Boolean(x));
     for (const dishId of dishIds) {
       const recipe = recipesMap.get(dishId);
       if (!recipe) continue;
@@ -392,9 +398,12 @@ export function calculateWeekSourcingStats(
   for (const { id: dayId } of DAYS_OF_WEEK) {
     if (week.holidayDays?.[dayId]) continue;
     const day = week.days[dayId];
-    const dishIds = [day.primeroId, day.segundoId, day.postreId].filter(
-      (x): x is string => Boolean(x)
-    );
+    const dishIds = [
+      day.primeroId,
+      day.segundoId,
+      day.guarnicionId,
+      day.postreId,
+    ].filter((x): x is string => Boolean(x));
     if (dishIds.length === 0) continue;
     plannedDays += 1;
 

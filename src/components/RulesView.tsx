@@ -28,6 +28,7 @@ import {
   NormativeProfileId,
   NutritionalGroup,
   RegulatoryRule,
+  RuleCourseScope,
   RulePeriod,
   SeasonalWheelId,
   SourcingMetric,
@@ -88,6 +89,7 @@ export function RulesView({
   const [newKind, setNewKind] = useState<NewRuleKindOption>('group_frequency');
   const [newPeriod, setNewPeriod] = useState<RulePeriod>('semanal');
   const [newGroup, setNewGroup] = useState<NutritionalGroup>('Verdura');
+  const [newCourseScope, setNewCourseScope] = useState<'' | RuleCourseScope>('');
   const [newTechnique, setNewTechnique] = useState<CulinaryTechnique>('Horno');
   const [newSourcingMetric, setNewSourcingMetric] = useState<SourcingMetric>('local');
   const [newMinPercent, setNewMinPercent] = useState('45');
@@ -174,6 +176,10 @@ export function RulesView({
       period: newPeriod,
       kind: newKind,
       targetGroups: newKind === 'group_frequency' ? [newGroup] : undefined,
+      courseScope:
+        newKind === 'group_frequency' && newCourseScope
+          ? newCourseScope
+          : undefined,
       targetTechnique: newKind === 'technique_frequency' ? newTechnique : undefined,
       min,
       max,
@@ -182,6 +188,7 @@ export function RulesView({
     onAddRule(created);
     setNewName('');
     setNewDesc('');
+    setNewCourseScope('');
     setFormError(null);
     setIsAddOpen(false);
   };
@@ -1067,6 +1074,30 @@ export function RulesView({
                       className="w-full rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm tabular-nums"
                     />
                   </div>
+                </div>
+              )}
+
+              {newKind === 'group_frequency' && (
+                <div>
+                  <label
+                    htmlFor="new-rule-course-scope"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Ámbito de plato (opcional)
+                  </label>
+                  <select
+                    id="new-rule-course-scope"
+                    value={newCourseScope}
+                    onChange={(e) =>
+                      setNewCourseScope(e.target.value as '' | RuleCourseScope)
+                    }
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm text-slate-900"
+                  >
+                    <option value="">Cualquier plato (1.º, 2.º y Guarnición)</option>
+                    <option value="Primero">Solo 1.er plato</option>
+                    <option value="Segundo">Solo 2.º plato</option>
+                    <option value="Guarnición">Solo Guarniciones</option>
+                  </select>
                 </div>
               )}
 

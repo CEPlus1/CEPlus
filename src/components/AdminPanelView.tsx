@@ -1,6 +1,7 @@
 import {
   Database,
   History,
+  Megaphone,
   Palette,
   Shield,
   Users,
@@ -13,16 +14,25 @@ import {
   GlobalFeatureFlags,
   ManagedUserRecord,
   MasterCatalogConfig,
+  NovedadItem,
   UserRole,
 } from '../types';
 import { AdminBackupAuditTab } from './admin/AdminBackupAuditTab';
 import { AdminBrandingTab } from './admin/AdminBrandingTab';
 import { AdminCatalogTab } from './admin/AdminCatalogTab';
+import { AdminNovedadesTab } from './admin/AdminNovedadesTab';
 import { AdminUsersTab } from './admin/AdminUsersTab';
 
 interface AdminPanelViewProps {
   authUser: AuthUser;
   globalConfig: GlobalAppConfig;
+  novedades: NovedadItem[];
+  onPublishNovedad: (payload: {
+    titulo?: string;
+    texto: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteNovedad: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  onRefreshNovedades: () => Promise<void>;
   onToggleUserActive: (userId: string) => void;
   onToggleUserRole: (userId: string) => void;
   onResetUserPassword: (
@@ -47,7 +57,7 @@ interface AdminPanelViewProps {
   onImportGlobalConfig: (nextConfig: GlobalAppConfig) => void;
 }
 
-type AdminSectionId = 'users' | 'branding' | 'catalog' | 'backup';
+type AdminSectionId = 'users' | 'novedades' | 'branding' | 'catalog' | 'backup';
 
 const ADMIN_TABS: Array<{
   id: AdminSectionId;
@@ -55,6 +65,7 @@ const ADMIN_TABS: Array<{
   icon: typeof Users;
 }> = [
   { id: 'users', label: 'Usuarios y centros', icon: Users },
+  { id: 'novedades', label: 'Novedades', icon: Megaphone },
   { id: 'branding', label: 'Branding y funciones', icon: Palette },
   { id: 'catalog', label: 'Catálogo maestro y normativas', icon: Database },
   { id: 'backup', label: 'Copias y auditoría global', icon: History },
@@ -63,6 +74,10 @@ const ADMIN_TABS: Array<{
 export function AdminPanelView({
   authUser,
   globalConfig,
+  novedades,
+  onPublishNovedad,
+  onDeleteNovedad,
+  onRefreshNovedades,
   onToggleUserActive,
   onToggleUserRole,
   onResetUserPassword,
@@ -92,11 +107,11 @@ export function AdminPanelView({
             Panel de Administración
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Control integral de usuarios, soporte a centros escolares, branding corporativo, interruptores de IA, catálogo maestro y auditoría global.
+            Control integral de usuarios, novedades, soporte a centros escolares, branding corporativo, módulos activos, catálogo maestro y auditoría global.
           </p>
         </div>
 
-        {/* Sub-navegación de las 4 secciones de administración en una sola línea limpia */}
+        {/* Sub-navegación de las secciones de administración en una sola línea limpia */}
         <div className="overflow-x-auto border-b border-slate-200">
           <div
             role="tablist"
@@ -144,6 +159,15 @@ export function AdminPanelView({
           onDeleteUser={onDeleteUser}
           onAddManagedUser={onAddManagedUser}
           onEnterSupportMode={onEnterSupportMode}
+        />
+      )}
+
+      {activeTab === 'novedades' && (
+        <AdminNovedadesTab
+          novedades={novedades}
+          onPublishNovedad={onPublishNovedad}
+          onDeleteNovedad={onDeleteNovedad}
+          onRefreshNovedades={onRefreshNovedades}
         />
       )}
 

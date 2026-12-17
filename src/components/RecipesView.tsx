@@ -51,11 +51,14 @@ interface RecipesViewProps {
   onSaveTechnicalSheetTemplate: (template: TechnicalSheetTemplate | undefined) => void;
 }
 
-function createEmptyRecipe(defaultIngredientId: string): Recipe {
+function createEmptyRecipe(
+  defaultIngredientId: string,
+  defaultCourse: CourseType = 'Primero'
+): Recipe {
   return {
     id: '',
     name: '',
-    course: 'Primero',
+    course: defaultCourse,
     mainGroup: 'Verdura',
     technique: 'Guiso',
     ingredients: defaultIngredientId
@@ -159,7 +162,9 @@ export function RecipesView({
 
   const openCreateModal = () => {
     setFormError(null);
-    setEditingRecipe(createEmptyRecipe(ingredients[0]?.id ?? ''));
+    const defaultCourse: CourseType =
+      courseFilter !== 'Todos' ? courseFilter : 'Primero';
+    setEditingRecipe(createEmptyRecipe(ingredients[0]?.id ?? '', defaultCourse));
   };
 
   const openEditModal = (recipe: Recipe) => {
@@ -268,6 +273,7 @@ export function RecipesView({
   const courseTabs: Array<{ id: 'Todos' | CourseType; label: string }> = [
     { id: 'Primero', label: 'Primeros platos' },
     { id: 'Segundo', label: 'Segundos platos' },
+    { id: 'Guarnición', label: 'Guarniciones' },
     { id: 'Postre', label: 'Postres' },
     { id: 'Todos', label: `Todos (${recipes.length})` },
   ];
@@ -410,7 +416,9 @@ export function RecipesView({
                     ? 'text-emerald-900'
                     : recipe.course === 'Segundo'
                       ? 'text-slate-700'
-                      : 'text-amber-900';
+                      : recipe.course === 'Guarnición'
+                        ? 'text-teal-800'
+                        : 'text-amber-900';
 
                 return (
                   <li key={recipe.id}>

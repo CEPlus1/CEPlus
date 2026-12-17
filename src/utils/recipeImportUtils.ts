@@ -1,5 +1,6 @@
 import {
   AgeGrams,
+  CourseType,
   GeneratedIngredientProposal,
   GeneratedRecipeDraft,
   Ingredient,
@@ -13,8 +14,15 @@ import {
   calculateNetRealPrice,
   calculateUnifiedPortionGrams,
 } from './calculations';
+import { isSideDishName, splitMainAndSideDish } from './sideDishUtils';
 
 export const MAX_BATCH_DISHES = 30;
+
+export interface ImportedDishEntry {
+  dishName: string;
+  courseHint?: CourseType;
+  extractedFrom?: string;
+}
 
 function normalizeCompareText(raw: string): string {
   return raw
@@ -107,6 +115,65 @@ export function parseDishNamesInput(rawText: string): string[] {
   }
 
   return dishes;
+}
+
+/**
+ * Separa automáticamente guarniciones cuando una lista importada contiene platos
+ * combinados (ej. "Pollo al horno con ensalada variada") o guarniciones sueltas
+ * ("Papas arrugadas", "Ensalada mixta"), deduplicando resultados.
+ */
+export function splitImportedDishEntries(
+  rawDishes: string[],
+  maxDishes: number = MAX_BATCH_DISHES
+): ImportedDishEntry[] {
+  const entries: ImportedDishEntry[] = [];
+  const indexByKey = new Map<string, number>();
+
+  const pushEntry = (entry: ImportedDishEntry) => {
+    const cleanName = entry.dishName.trim();
+    if (cleanName.length < 2) return;
+    const key = normalizeCompareText(cleanName);
+    if (!key) return;
+
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      if (!entries[existingIdx].courseHint && entry.courseHint) {
+        entries[existingIdx] = {
+          ...entries[existingIdx],
+          courseHint: entry.courseHint,
+        };
+      }
+      return;
+    }
+    if (entries.length >= maxDishes) return;
+
+    indexByKey.set(key, entries.length);
+    entries.push({ ...entry, dishName: cleanName });
+  };
+
+  for (const rawDish of rawDishes) {
+    const clean = String(rawDish ?? '').trim();
+    if (clean.length < 2) continue;
+
+    const split = splitMainAndSideDish(clean);
+    if (split.sideDish) {
+      pushEntry({ dishName: split.mainDish });
+      pushEntry({
+        dishName: split.sideDish,
+        courseHint: 'Guarnición',
+        extractedFrom: clean,
+      });
+    } else if (isSideDishName(clean)) {
+      pushEntry({
+        dishName: clean,
+        courseHint: 'Guarnición',
+      });
+    } else {
+      pushEntry({ dishName: clean });
+    }
+  }
+
+  return entries;
 }
 
 /**

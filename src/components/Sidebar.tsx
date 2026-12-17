@@ -8,6 +8,7 @@ import {
   Library,
   Lock,
   LogOut,
+  Megaphone,
   Package,
   Plus,
   RefreshCw,
@@ -19,7 +20,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { AuthUser, GlobalBrandingConfig, ModuleId, School } from '../types';
+import {
+  AuthUser,
+  GlobalBrandingConfig,
+  ModuleId,
+  NovedadItem,
+  School,
+} from '../types';
 import { CePlusLogo } from './CePlusLogo';
 
 interface SidebarProps {
@@ -41,6 +48,8 @@ interface SidebarProps {
   lastSyncedAt?: string | null;
   cloudSyncError?: string | null;
   onManualCloudSync?: () => void;
+  activeNovedadBanner?: NovedadItem | null;
+  onDismissNovedadBanner?: (id: string) => void;
   onLogout: () => void;
   counts: {
     schools: number;
@@ -87,6 +96,8 @@ export function Sidebar({
   lastSyncedAt = null,
   cloudSyncError = null,
   onManualCloudSync,
+  activeNovedadBanner = null,
+  onDismissNovedadBanner,
   onLogout,
   counts,
 }: SidebarProps) {
@@ -122,6 +133,39 @@ export function Sidebar({
 
   const navContent = (
     <div className="flex h-full flex-col bg-white border-r border-slate-200">
+      {/* Banner temporal de novedades (48h) justo encima del logotipo */}
+      {activeNovedadBanner && (
+        <div
+          data-testid="sidebar-novedad-banner"
+          role="status"
+          className="flex items-start gap-2 border-b border-emerald-200/80 bg-emerald-50/90 px-3 py-2 text-[11px] leading-snug text-emerald-950"
+        >
+          <Megaphone
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-emerald-900">
+              {activeNovedadBanner.titulo || 'Novedad'}
+            </p>
+            <p className="mt-0.5 break-words text-emerald-950/90">
+              {activeNovedadBanner.texto}
+            </p>
+          </div>
+          {onDismissNovedadBanner && (
+            <button
+              type="button"
+              data-testid="dismiss-novedad-banner-btn"
+              onClick={() => onDismissNovedadBanner(activeNovedadBanner.id)}
+              aria-label="Cerrar aviso de novedad"
+              className="shrink-0 rounded p-0.5 text-emerald-800/70 transition-colors hover:bg-emerald-100 hover:text-emerald-950 focus-visible:outline-2 focus-visible:outline-emerald-800"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Cabecera con logotipo global dinámico */}
       <div className="flex h-16 items-center justify-between px-4 border-b border-slate-200">
         <CePlusLogo branding={branding} />

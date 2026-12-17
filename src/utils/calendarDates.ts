@@ -190,6 +190,7 @@ export function getMonthSchoolWeeks(
 export const EMPTY_DAY_MENU: DayMenu = {
   primeroId: null,
   segundoId: null,
+  guarnicionId: null,
   postreId: null,
 };
 
@@ -210,7 +211,12 @@ export function buildWeekMenuFromDateMap(
     const holiday = holidaysByDate[dayInfo.dateKey];
     if (holiday) {
       holidayDays[dayInfo.dayOfWeek] = holiday;
-      days[dayInfo.dayOfWeek] = { primeroId: null, segundoId: null, postreId: null };
+      days[dayInfo.dayOfWeek] = {
+        primeroId: null,
+        segundoId: null,
+        guarnicionId: null,
+        postreId: null,
+      };
       continue;
     }
 
@@ -219,9 +225,15 @@ export function buildWeekMenuFromDateMap(
       ? {
           primeroId: stored.primeroId ?? null,
           segundoId: stored.segundoId ?? null,
+          guarnicionId: stored.guarnicionId ?? null,
           postreId: stored.postreId ?? null,
         }
-      : { primeroId: null, segundoId: null, postreId: null };
+      : {
+          primeroId: null,
+          segundoId: null,
+          guarnicionId: null,
+          postreId: null,
+        };
   }
 
   return {

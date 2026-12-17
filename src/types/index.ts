@@ -133,9 +133,14 @@ export interface Ingredient {
   isEstimatedPrice?: boolean; // Precio orientativo generado automáticamente pendiente de revisión
 }
 
-export type CourseType = 'Primero' | 'Segundo' | 'Postre';
+export type CourseType = 'Primero' | 'Segundo' | 'Guarnición' | 'Postre';
 
-export const COURSE_TYPES: CourseType[] = ['Primero', 'Segundo', 'Postre'];
+export const COURSE_TYPES: CourseType[] = [
+  'Primero',
+  'Segundo',
+  'Guarnición',
+  'Postre',
+];
 
 export type CulinaryTechnique =
   | 'Horno'
@@ -271,6 +276,7 @@ export interface SchoolCalendarConfig {
 export interface DayMenu {
   primeroId: string | null;
   segundoId: string | null;
+  guarnicionId?: string | null;
   postreId: string | null;
 }
 
@@ -289,7 +295,12 @@ export type NormativeProfileId = 'base' | 'ecocomedores_canarias';
 
 export type SeasonalWheelId = 'frio' | 'calor';
 
-export type RuleCourseScope = 'Primero' | 'Segundo' | 'Postre' | 'Ambos';
+export type RuleCourseScope =
+  | 'Primero'
+  | 'Segundo'
+  | 'Guarnición'
+  | 'Postre'
+  | 'Ambos';
 
 export type CarbBaseType = 'pasta' | 'arroz' | 'papa' | 'batata';
 
@@ -678,4 +689,22 @@ export interface SupportSessionState {
   targetUserName: string;
   targetUserEmail: string;
   targetSchoolId: string;
+  targetSchoolName?: string;
 }
+
+export interface CloudUserDataDirectoryRow {
+  user_id: string;
+  usuario_email: string;
+  nombre_centro: string;
+  data: unknown;
+  updated_at: string;
+}
+
+export interface NovedadItem {
+  id: string;
+  titulo?: string;
+  texto: string;
+  created_at: string; // ISO-8601
+}
+
+

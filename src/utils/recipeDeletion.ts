@@ -25,6 +25,7 @@ export function removeRecipeFromMenusByDate(
     let changed = false;
     let primeroId = day.primeroId;
     let segundoId = day.segundoId;
+    let guarnicionId = day.guarnicionId ?? null;
     let postreId = day.postreId;
 
     if (primeroId === recipeId) {
@@ -37,6 +38,11 @@ export function removeRecipeFromMenusByDate(
       clearedSlotsCount += 1;
       changed = true;
     }
+    if (guarnicionId === recipeId) {
+      guarnicionId = null;
+      clearedSlotsCount += 1;
+      changed = true;
+    }
     if (postreId === recipeId) {
       postreId = null;
       clearedSlotsCount += 1;
@@ -45,7 +51,14 @@ export function removeRecipeFromMenusByDate(
 
     if (changed) {
       affectedDateKeys.push(dateKey);
-      nextMenusByDate[dateKey] = { primeroId, segundoId, postreId };
+      nextMenusByDate[dateKey] = {
+        primeroId,
+        segundoId,
+        ...(day.guarnicionId !== undefined || guarnicionId !== null
+          ? { guarnicionId }
+          : {}),
+        postreId,
+      };
     } else {
       nextMenusByDate[dateKey] = day;
     }

@@ -1,4 +1,4 @@
-import { AppStateData, AuthUser } from '../types';
+import { AppStateData, AuthUser, CloudUserDataDirectoryRow } from '../types';
 import {
   loadDeliveryNotesArchive,
   persistDeliveryNotesArchive,
@@ -71,6 +71,15 @@ export interface CloudSyncResult {
   error?: string;
 }
 
+export interface CloudDirectoryFetchResult {
+  ok: boolean;
+  rows: CloudUserDataDirectoryRow[];
+  authenticatedEmail: string | null;
+  authenticatedUserId: string | null;
+  isLocalMode: boolean;
+  error?: string;
+}
+
 /** Interfaz mínima de Supabase DB + Auth para permitir pruebas unitarias deterministas. */
 export interface SupabaseUserDataClientLike {
   auth?: {
@@ -81,7 +90,7 @@ export interface SupabaseUserDataClientLike {
   };
   from: (table: string) => {
     select: (columns: string) => {
-      eq: (
+      eq?: (
         column: string,
         value: string
       ) => {
@@ -90,6 +99,13 @@ export interface SupabaseUserDataClientLike {
           error: { code?: string; message: string } | null;
         }>;
       };
+      order?: (
+        column: string,
+        options?: { ascending?: boolean }
+      ) => Promise<{
+        data: SupabaseUserDataRow[] | null;
+        error: { code?: string; message: string } | null;
+      }>;
     };
     upsert: (
       values:
@@ -503,9 +519,13 @@ export async function loadCloudUserAppState(
   const effectiveUserId = sessionCheck.authUserId;
 
   try {
-    const { data, error } = await getDbClient()
+    const selectBuilder = getDbClient()
       .from(USER_DATA_TABLE)
-      .select('data')
+      .select('data');
+    if (typeof selectBuilder.eq !== 'function') {
+      throw new Error('Cliente de consulta de Supabase no disponible.');
+    }
+    const { data, error } = await selectBuilder
       .eq('user_id', effectiveUserId)
       .single();
 
@@ -619,7 +639,11 @@ export async function saveCloudUserAppState(
   }
 
   const effectivePayload: SupabaseUserDataUpsertRow = metadata?.isSupportMode
-    ? payload
+    ? {
+        ...payload,
+        // Crítico en modo soporte remoto: guardar SIEMPRE en el user_id del cliente, nunca en el del Superadmin
+        user_id: userId.trim(),
+      }
     : {
         ...payload,
         user_id: sessionCheck.authUserId,
@@ -686,6 +710,281 @@ export async function saveCloudUserAppState(
         err instanceof Error
           ? err.message
           : 'Error de red al guardar en la nube.',
+    };
+  }
+}
+
+/**
+ * Extrae el nombre o nombres de colegio de una fila de `public.user_data`.
+ * Si la columna `nombre_centro` está vacía, inspecciona `data.schools`.
+ */
+export function extractCloudRowSchoolNames(
+  row: Pick<CloudUserDataDirectoryRow, 'nombre_centro' | 'data'>
+): string {
+  const direct = String(row.nombre_centro ?? '').trim();
+  if (direct) return direct;
+
+  if (!row.data || typeof row.data !== 'object' || Array.isArray(row.data)) {
+    return '';
+  }
+
+  const rawRecord = row.data as {
+    schools?: unknown;
+    activeSchoolId?: unknown;
+  };
+  if (!Array.isArray(rawRecord.schools)) {
+    return '';
+  }
+
+  const schools = rawRecord.schools
+    .filter((s): s is { id?: unknown; name?: unknown } => Boolean(s && typeof s === 'object'))
+    .map((s) => ({
+      id: typeof s.id === 'string' ? s.id : '',
+      name: typeof s.name === 'string' ? s.name.trim() : '',
+    }))
+    .filter((s) => s.name.length > 0);
+
+  if (schools.length === 0) return '';
+
+  const activeId =
+    typeof rawRecord.activeSchoolId === 'string' ? rawRecord.activeSchoolId : '';
+  const ordered: string[] = [];
+  const activeSchool = schools.find((s) => s.id && s.id === activeId);
+  if (activeSchool) {
+    ordered.push(activeSchool.name);
+  }
+  for (const s of schools) {
+    if (!ordered.includes(s.name)) {
+      ordered.push(s.name);
+    }
+  }
+  return ordered.join(', ');
+}
+
+export interface CloudRowSchoolMeta {
+  schoolName: string;
+  hasConfiguredSchool: boolean;
+  schoolCount: number;
+  city: string;
+  totalDiners: number;
+  activeSchoolId: string;
+}
+
+/**
+ * Extrae información resumida (nombre del centro, localidad, comensales, nº centros)
+ * de una fila global de `public.user_data` para el panel de Superadministrador.
+ */
+export function extractCloudRowSchoolMeta(
+  row: Pick<CloudUserDataDirectoryRow, 'nombre_centro' | 'data'>
+): CloudRowSchoolMeta {
+  const schoolNames = extractCloudRowSchoolNames(row);
+  let schoolCount = 0;
+  let city = '';
+  let totalDiners = 0;
+  let activeSchoolId = '';
+
+  if (row.data && typeof row.data === 'object' && !Array.isArray(row.data)) {
+    const record = row.data as {
+      schools?: unknown;
+      activeSchoolId?: unknown;
+    };
+    const rawSchools = Array.isArray(record.schools) ? record.schools : [];
+    const validSchools = rawSchools.filter(
+      (s): s is Record<string, unknown> => Boolean(s && typeof s === 'object')
+    );
+    schoolCount = validSchools.length;
+
+    const candidateActiveId =
+      typeof record.activeSchoolId === 'string' ? record.activeSchoolId : '';
+    const primarySchool =
+      validSchools.find((s) => s.id === candidateActiveId) ?? validSchools[0];
+
+    if (primarySchool) {
+      activeSchoolId =
+        typeof primarySchool.id === 'string' ? primarySchool.id : '';
+      const rawCity =
+        typeof primarySchool.city === 'string' ? primarySchool.city.trim() : '';
+      if (rawCity && rawCity.toLowerCase() !== 'sin especificar') {
+        city = rawCity;
+      }
+    }
+
+    for (const s of validSchools) {
+      const diners = s.diners as
+        | { infantil?: unknown; primaria1?: unknown; primaria2?: unknown }
+        | undefined;
+      if (diners && typeof diners === 'object') {
+        totalDiners +=
+          (Number(diners.infantil) || 0) +
+          (Number(diners.primaria1) || 0) +
+          (Number(diners.primaria2) || 0);
+      }
+    }
+  }
+
+  return {
+    schoolName: schoolNames || 'Sin centro configurado aún',
+    hasConfiguredSchool: Boolean(schoolNames),
+    schoolCount,
+    city,
+    totalDiners,
+    activeSchoolId,
+  };
+}
+
+/**
+ * Extrae el correo del usuario de una fila de `public.user_data`
+ * (usa `usuario_email` y, si estuviera vacío, busca un correo en `data.currentUser`).
+ */
+export function extractCloudRowEmail(
+  row: Pick<CloudUserDataDirectoryRow, 'usuario_email' | 'data'>
+): string {
+  const direct = normalizeEmail(row.usuario_email ?? '');
+  if (direct) return direct;
+
+  if (row.data && typeof row.data === 'object' && !Array.isArray(row.data)) {
+    const rawCurrentUser = (row.data as { currentUser?: unknown }).currentUser;
+    if (typeof rawCurrentUser === 'string') {
+      return resolveUserDataEmail({ currentUser: rawCurrentUser });
+    }
+  }
+  return '';
+}
+
+/**
+ * Determina si una fila de `public.user_data` corresponde a la propia cuenta del Superadministrador.
+ */
+export function isOwnCloudDirectoryRow(
+  row: Pick<CloudUserDataDirectoryRow, 'user_id' | 'usuario_email' | 'data'>,
+  authUser?: Pick<AuthUser, 'id' | 'email'> | null,
+  authenticatedEmail?: string | null,
+  authenticatedUserId?: string | null
+): boolean {
+  const rowId = String(row.user_id ?? '').trim();
+  if (authUser?.id && rowId && rowId === authUser.id) return true;
+  if (authenticatedUserId && rowId && rowId === authenticatedUserId) return true;
+
+  const rowEmail = extractCloudRowEmail(row);
+  if (!rowEmail) return false;
+
+  const normalizedAuthEmail = normalizeEmail(authUser?.email ?? '');
+  if (normalizedAuthEmail && rowEmail === normalizedAuthEmail) return true;
+
+  const normalizedSessionEmail = normalizeEmail(authenticatedEmail ?? '');
+  if (normalizedSessionEmail && rowEmail === normalizedSessionEmail) return true;
+
+  return false;
+}
+
+/**
+ * Consulta global directa a `public.user_data` en Supabase SIN filtro por `user_id`
+ * y SIN lectura desde `localStorage`, exclusiva del panel "Control global de centros escolares"
+ * del Superadministrador.
+ */
+export async function fetchAllCloudUserDataRows(): Promise<CloudDirectoryFetchResult> {
+  if (!shouldUseRemoteSupabaseDb()) {
+    return {
+      ok: true,
+      rows: [],
+      authenticatedEmail: null,
+      authenticatedUserId: null,
+      isLocalMode: true,
+    };
+  }
+
+  const client = getDbClient();
+  let authenticatedEmail: string | null = null;
+  let authenticatedUserId: string | null = null;
+
+  if (client.auth && typeof client.auth.getUser === 'function') {
+    try {
+      const authRes = await client.auth.getUser();
+      if (authRes.data?.user) {
+        authenticatedUserId = authRes.data.user.id || null;
+        authenticatedEmail = authRes.data.user.email
+          ? normalizeEmail(authRes.data.user.email)
+          : null;
+      }
+    } catch (err) {
+      console.error(
+        '[CEPlus Supabase Global Directory] Error al consultar supabase.auth.getUser():',
+        err
+      );
+    }
+  }
+
+  try {
+    const selectBuilder = client
+      .from(USER_DATA_TABLE)
+      .select('user_id, usuario_email, nombre_centro, data, updated_at');
+
+    if (typeof selectBuilder.order !== 'function') {
+      return {
+        ok: false,
+        rows: [],
+        authenticatedEmail,
+        authenticatedUserId,
+        isLocalMode: false,
+        error: 'El cliente de Supabase no soporta ordenación en la consulta global.',
+      };
+    }
+
+    const { data, error } = await selectBuilder.order('updated_at', {
+      ascending: false,
+    });
+
+    if (error) {
+      console.error(
+        '[CEPlus Supabase Global Directory] Error al consultar todas las cuentas en public.user_data:',
+        error
+      );
+      return {
+        ok: false,
+        rows: [],
+        authenticatedEmail,
+        authenticatedUserId,
+        isLocalMode: false,
+        error:
+          error.message ||
+          'No se pudo obtener el listado global desde public.user_data.',
+      };
+    }
+
+    const rows: CloudUserDataDirectoryRow[] = (Array.isArray(data) ? data : [])
+      .filter(
+        (r): r is SupabaseUserDataRow =>
+          Boolean(r && typeof r.user_id === 'string' && r.user_id.trim().length > 0)
+      )
+      .map((r) => ({
+        user_id: String(r.user_id).trim(),
+        usuario_email: typeof r.usuario_email === 'string' ? r.usuario_email.trim() : '',
+        nombre_centro: typeof r.nombre_centro === 'string' ? r.nombre_centro.trim() : '',
+        data: r.data ?? null,
+        updated_at: typeof r.updated_at === 'string' ? r.updated_at : '',
+      }));
+
+    return {
+      ok: true,
+      rows,
+      authenticatedEmail,
+      authenticatedUserId,
+      isLocalMode: false,
+    };
+  } catch (err) {
+    console.error(
+      '[CEPlus Supabase Global Directory] Excepción inesperada al consultar public.user_data:',
+      err
+    );
+    return {
+      ok: false,
+      rows: [],
+      authenticatedEmail,
+      authenticatedUserId,
+      isLocalMode: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Error de red al consultar public.user_data en Supabase.',
     };
   }
 }
