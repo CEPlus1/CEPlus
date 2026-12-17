@@ -4,9 +4,11 @@ import {
   LifeBuoy,
   Lock,
   Menu,
+  RefreshCw,
   Settings,
   ShieldAlert,
   Wrench,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
@@ -22,6 +24,14 @@ import { ResourcesView } from './components/ResourcesView';
 import { RulesView } from './components/RulesView';
 import { SchoolsView } from './components/SchoolsView';
 import { Sidebar } from './components/Sidebar';
+import {
+  ECOCOMEDORES_SOURCE_LABEL,
+  SEASONAL_WHEELS,
+  createEcocomedoresCanariasRules,
+  getDefaultSeasonalWheelForDate,
+  getSeasonalWheelCycleWeeks,
+  inferNormativeProfileIdFromRules,
+} from './data/ecocomedoresProfile';
 import { DishDatabasePack } from './data/resourcesData';
 import { INITIAL_RULES } from './data/seedData';
 import {
@@ -31,9 +41,12 @@ import {
 } from './services/authService';
 import {
   CLOUD_SYNC_DEBOUNCE_MS,
+  CloudSyncResult,
   createDebouncedCloudSaver,
   loadCloudUserAppState,
+  saveCloudUserAppState,
 } from './services/cloudStorageService';
+import { isSupabaseConfigured } from './services/supabaseClient';
 import {
   deleteEmployeeRecord,
   deleteSchoolEmployeesRecords,
@@ -74,11 +87,13 @@ import {
   ModuleId,
   NormativeDocumentRecord,
   NormativeHygieneGuideline,
+  NormativeProfileId,
   Recipe,
   RegulatoryRule,
   School,
   SchoolCalendarConfig,
   SchoolMenuTemplate,
+  SeasonalWheelId,
   SupportSessionState,
   TechnicalSheetTemplate,
   UserRole,
@@ -174,10 +189,13 @@ export default function App() {
   const [employeesBySchool, setEmployeesBySchool] = useState<
     Record<string, Employee[]>
   >({});
-  const [deliveryNotesArchive, setDeliveryNotesArchive] = useState<
-    ArchivedDeliveryNote[]
-  >([]);
   const [loadingCloudData, setLoadingCloudData] = useState<boolean>(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'error' | 'local'
+  >(() => (isSupabaseConfigured() ? 'idle' : 'local'));
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [retryingCloudSync, setRetryingCloudSync] = useState<boolean>(false);
   const [activeModule, setActiveModule] = useState<ModuleId>('planner');
   const [supportSession, setSupportSession] =
     useState<SupportSessionState | null>(null);
@@ -185,13 +203,10 @@ export default function App() {
   const deliveryNotesOwnerKey =
     supportSession?.targetUserEmail ?? authUser?.email ?? null;
 
-  useEffect(() => {
-    if (!deliveryNotesOwnerKey) {
-      setDeliveryNotesArchive([]);
-      return;
-    }
-    setDeliveryNotesArchive(loadDeliveryNotesArchive(deliveryNotesOwnerKey));
-  }, [deliveryNotesOwnerKey]);
+  const deliveryNotesArchive = useMemo<ArchivedDeliveryNote[]>(
+    () => state?.deliveryNotesArchive ?? [],
+    [state?.deliveryNotesArchive]
+  );
 
   // Sincronización inicial automática con el mes, año y semana actuales del dispositivo
   const [viewYear, setViewYear] = useState<number>(() => new Date().getFullYear());
@@ -209,8 +224,26 @@ export default function App() {
   const [editActiveSchoolSignal, setEditActiveSchoolSignal] = useState<number>(0);
   const [bulkImportSignal, setBulkImportSignal] = useState<number>(0);
 
-  // Sincronizador en la nube con debounce de 1 segundo + caché local inmediata
-  const cloudSaverRef = useRef(createDebouncedCloudSaver(CLOUD_SYNC_DEBOUNCE_MS));
+  // Sincronizador en la nube con debounce de 1 segundo + caché local inmediata + notificación de errores
+  const handleCloudSyncResultRef = useRef<(res: CloudSyncResult) => void>(() => {});
+  handleCloudSyncResultRef.current = (res: CloudSyncResult) => {
+    if (!res.ok && res.error) {
+      setCloudSyncError(res.error);
+      setCloudSyncStatus('error');
+    } else if (res.ok) {
+      setCloudSyncError(null);
+      setCloudSyncStatus(isSupabaseConfigured() ? 'synced' : 'local');
+      setLastSyncedAt(new Date().toISOString());
+    }
+  };
+  const cloudSaverRef = useRef(
+    createDebouncedCloudSaver(
+      CLOUD_SYNC_DEBOUNCE_MS,
+      (uid, st, meta) => saveCloudUserAppState(uid, st, undefined, meta),
+      undefined,
+      (res) => handleCloudSyncResultRef.current(res)
+    )
+  );
   const hydratedUserIdRef = useRef<string | null>(null);
   const skipNextSyncRef = useRef<boolean>(false);
   const adminOwnStateRef = useRef<AppStateData | null>(null);
@@ -297,9 +330,29 @@ export default function App() {
         }
       }
 
-      const cleanState = stripEmployeesFromPersistedAppState(loaded.state);
+      if (loaded.error) {
+        setCloudSyncError(loaded.error);
+        setCloudSyncStatus('error');
+      } else {
+        setCloudSyncError(null);
+        setCloudSyncStatus(isSupabaseConfigured() ? 'synced' : 'local');
+        setLastSyncedAt(new Date().toISOString());
+      }
+
+      let cleanState = stripEmployeesFromPersistedAppState(loaded.state);
+      let needsDeliveryNotesUpload = false;
+      if (Array.isArray(cleanState.deliveryNotesArchive)) {
+        persistDeliveryNotesArchive(cleanState.deliveryNotesArchive, user.email);
+      } else {
+        const localNotes = loadDeliveryNotesArchive(user.email);
+        cleanState = { ...cleanState, deliveryNotesArchive: localNotes };
+        if (localNotes.length > 0) {
+          needsDeliveryNotesUpload = true;
+        }
+      }
+
       hydratedUserIdRef.current = user.id;
-      skipNextSyncRef.current = true;
+      skipNextSyncRef.current = !needsDeliveryNotesUpload;
       setEmployeesBySchool(resolvedEmployees);
       setState(cleanState);
       // Registrar o actualizar el usuario y sus centros en el directorio global
@@ -346,6 +399,7 @@ export default function App() {
           adminOwnEmployeesRef.current = null;
           setSupportSession(null);
           setAuthUser(null);
+          setCloudSyncError(null);
           setEmployeesBySchool({});
           setState(null);
         }
@@ -356,12 +410,19 @@ export default function App() {
     const handlePageHide = () => {
       void cloudSaverRef.current.flush();
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void cloudSaverRef.current.flush();
+      }
+    };
     window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       active = false;
       unsubscribe();
       window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       cloudSaverRef.current.cancel();
     };
   }, []);
@@ -396,11 +457,13 @@ export default function App() {
     const activeSchoolForSync =
       state.schools.find((s) => s.id === state.activeSchoolId) ??
       state.schools[0];
+    setCloudSyncStatus(isSupabaseConfigured() ? 'syncing' : 'local');
     cloudSaverRef.current.schedule(effectiveOwnerId, stateToPersist, {
       userEmail: effectiveOwnerEmail,
       fallbackSchoolName:
         activeSchoolForSync?.name ??
         (isForeignSupport ? undefined : authUser.initialSchoolName),
+      isSupportMode: isForeignSupport,
     });
 
     // Mantener actualizado el resumen de centros del usuario en el directorio global
@@ -469,6 +532,7 @@ export default function App() {
     setSupportSession(null);
     await authService.logout();
     setAuthUser(null);
+    setCloudSyncError(null);
     setEmployeesBySchool({});
     setState(null);
     setActiveModule('planner');
@@ -476,6 +540,52 @@ export default function App() {
     setMobileMenuOpen(false);
     setIsDemoDialogOpen(false);
   };
+
+  const handleManualCloudSync = async () => {
+    if (!authUser || !state || retryingCloudSync) return;
+    setRetryingCloudSync(true);
+    setCloudSyncStatus('syncing');
+    // Cancelar debounce pendiente para ejecutar un único upsert inmediato con el estado más reciente
+    cloudSaverRef.current.cancel();
+    try {
+      const effectiveOwnerId = supportSession?.targetUserId ?? authUser.id;
+      const isForeignSupport = isForeignSupportSession(authUser, supportSession);
+      const stateToPersist = isForeignSupport
+        ? mergeStateWithStoredOwnerEmployees(effectiveOwnerId, state)
+        : state;
+      const effectiveOwnerEmail =
+        supportSession?.targetUserEmail ?? authUser.email;
+      const activeSchoolForSync =
+        state.schools.find((s) => s.id === state.activeSchoolId) ??
+        state.schools[0];
+      const directRes = await saveCloudUserAppState(
+        effectiveOwnerId,
+        stateToPersist,
+        undefined,
+        {
+          userEmail: effectiveOwnerEmail,
+          fallbackSchoolName:
+            activeSchoolForSync?.name ??
+            (isForeignSupport ? undefined : authUser.initialSchoolName),
+          isSupportMode: isForeignSupport,
+        }
+      );
+      if (directRes.ok) {
+        setCloudSyncError(null);
+        setCloudSyncStatus(isSupabaseConfigured() ? 'synced' : 'local');
+        setLastSyncedAt(new Date().toISOString());
+      } else {
+        const errMsg =
+          directRes.error || 'No se pudo completar la sincronización con la nube.';
+        setCloudSyncError(errMsg);
+        setCloudSyncStatus('error');
+      }
+    } finally {
+      setRetryingCloudSync(false);
+    }
+  };
+
+  const handleRetryCloudSync = handleManualCloudSync;
 
   const activeSchool = useMemo<School | null>(() => {
     if (!state || state.schools.length === 0) return null;
@@ -1350,74 +1460,77 @@ export default function App() {
       updatedIngredientsCount: syncOutput.updatedIngredients.length,
     });
 
-    setDeliveryNotesArchive((prev) => {
-      const next = [archivedNote, ...prev];
-      return persistDeliveryNotesArchive(next, deliveryNotesOwnerKey);
-    });
+    updateState((prev) => {
+      const nextArchive = [archivedNote, ...(prev.deliveryNotesArchive ?? [])];
+      persistDeliveryNotesArchive(nextArchive, deliveryNotesOwnerKey);
 
-    if (
-      syncOutput.createdIngredients.length > 0 ||
-      syncOutput.updatedIngredients.length > 0
-    ) {
-      updateState((prev) => {
-        const currentSchool =
-          prev.schools.find((s) => s.id === prev.activeSchoolId) ?? prev.schools[0];
-        if (!currentSchool) return prev;
+      const currentSchool =
+        prev.schools.find((s) => s.id === prev.activeSchoolId) ?? prev.schools[0];
+      if (!currentSchool) {
+        return { ...prev, deliveryNotesArchive: nextArchive };
+      }
 
-        const currentEffective =
-          currentSchool.usesCustomCatalog && currentSchool.customIngredients
-            ? currentSchool.customIngredients
-            : prev.sharedIngredients;
+      if (
+        syncOutput.createdIngredients.length === 0 &&
+        syncOutput.updatedIngredients.length === 0
+      ) {
+        return { ...prev, deliveryNotesArchive: nextArchive };
+      }
 
-        const synced = syncDeliveryNoteItemsToIngredients({
-          items: params.note.items,
-          supplierName: params.note.supplierName,
-          existingIngredients: currentEffective,
-          overrides: params.overrides,
-        });
+      const currentEffective =
+        currentSchool.usesCustomCatalog && currentSchool.customIngredients
+          ? currentSchool.customIngredients
+          : prev.sharedIngredients;
 
-        const summaryParts: string[] = [];
-        if (synced.createdIngredients.length > 0) {
-          summaryParts.push(
-            `${synced.createdIngredients.length} nuevo${synced.createdIngredients.length === 1 ? '' : 's'}`
-          );
-        }
-        if (synced.updatedIngredients.length > 0) {
-          summaryParts.push(
-            `${synced.updatedIngredients.length} actualizado${synced.updatedIngredients.length === 1 ? '' : 's'}`
-          );
-        }
-
-        const entry = createAuditEntry({
-          author: prev.currentUser,
-          schoolId: currentSchool.id,
-          schoolName: currentSchool.name,
-          scope: 'ingredients',
-          action: 'update',
-          entityName: `Albarán ${archivedNote.documentNumber} · ${archivedNote.supplierName}`,
-          summary: `Sincronización automática desde albarán (${archivedNote.documentDate}): ${summaryParts.join(' y ')}.`,
-          details: synced.auditDetails,
-        });
-
-        return {
-          ...prev,
-          sharedIngredients: currentSchool.usesCustomCatalog
-            ? prev.sharedIngredients
-            : synced.nextIngredients,
-          schools: prev.schools.map((s) =>
-            s.id === currentSchool.id
-              ? {
-                  ...s,
-                  customIngredients: s.usesCustomCatalog
-                    ? synced.nextIngredients
-                    : s.customIngredients,
-                  auditLogs: appendAuditLog(s.auditLogs, entry),
-                }
-              : s
-          ),
-        };
+      const synced = syncDeliveryNoteItemsToIngredients({
+        items: params.note.items,
+        supplierName: params.note.supplierName,
+        existingIngredients: currentEffective,
+        overrides: params.overrides,
       });
-    }
+
+      const summaryParts: string[] = [];
+      if (synced.createdIngredients.length > 0) {
+        summaryParts.push(
+          `${synced.createdIngredients.length} nuevo${synced.createdIngredients.length === 1 ? '' : 's'}`
+        );
+      }
+      if (synced.updatedIngredients.length > 0) {
+        summaryParts.push(
+          `${synced.updatedIngredients.length} actualizado${synced.updatedIngredients.length === 1 ? '' : 's'}`
+        );
+      }
+
+      const entry = createAuditEntry({
+        author: prev.currentUser,
+        schoolId: currentSchool.id,
+        schoolName: currentSchool.name,
+        scope: 'ingredients',
+        action: 'update',
+        entityName: `Albarán ${archivedNote.documentNumber} · ${archivedNote.supplierName}`,
+        summary: `Sincronización automática desde albarán (${archivedNote.documentDate}): ${summaryParts.join(' y ')}.`,
+        details: synced.auditDetails,
+      });
+
+      return {
+        ...prev,
+        deliveryNotesArchive: nextArchive,
+        sharedIngredients: currentSchool.usesCustomCatalog
+          ? prev.sharedIngredients
+          : synced.nextIngredients,
+        schools: prev.schools.map((s) =>
+          s.id === currentSchool.id
+            ? {
+                ...s,
+                customIngredients: s.usesCustomCatalog
+                  ? synced.nextIngredients
+                  : s.customIngredients,
+                auditLogs: appendAuditLog(s.auditLogs, entry),
+              }
+            : s
+        ),
+      };
+    });
 
     return {
       createdCount: syncOutput.createdIngredients.length,
@@ -1429,9 +1542,15 @@ export default function App() {
   };
 
   const handleDeleteArchivedDeliveryNote = (noteId: string) => {
-    setDeliveryNotesArchive((prev) => {
-      const next = prev.filter((entry) => entry.id !== noteId);
-      return persistDeliveryNotesArchive(next, deliveryNotesOwnerKey);
+    updateState((prev) => {
+      const nextArchive = (prev.deliveryNotesArchive ?? []).filter(
+        (entry) => entry.id !== noteId
+      );
+      persistDeliveryNotesArchive(nextArchive, deliveryNotesOwnerKey);
+      return {
+        ...prev,
+        deliveryNotesArchive: nextArchive,
+      };
     });
   };
 
@@ -1668,6 +1787,7 @@ export default function App() {
       });
       return {
         ...school,
+        normativeProfileId: 'base',
         rules: syncCostRuleBudget(
           structuredClone(
             globalConfig.masterCatalog.rules.length > 0
@@ -1676,6 +1796,84 @@ export default function App() {
           ),
           school.maxDailyBudget
         ),
+        auditLogs: appendAuditLog(school.auditLogs, entry),
+      };
+    });
+  };
+
+  const handleApplyNormativeProfile = (
+    profileId: NormativeProfileId,
+    wheel?: SeasonalWheelId
+  ) => {
+    updateActiveSchool((school, prev) => {
+      if (profileId === 'ecocomedores_canarias') {
+        const nextWheel =
+          wheel ?? school.seasonalWheel ?? getDefaultSeasonalWheelForDate();
+        const wheelCfg = SEASONAL_WHEELS[nextWheel];
+        const nextRules = createEcocomedoresCanariasRules(school.maxDailyBudget);
+        const entry = createAuditEntry({
+          author: prev.currentUser,
+          schoolId: school.id,
+          schoolName: school.name,
+          scope: 'rules',
+          action: 'update',
+          entityName: ECOCOMEDORES_SOURCE_LABEL,
+          summary: `Perfil oficial "${ECOCOMEDORES_SOURCE_LABEL}" activado (${wheelCfg.label} · ciclo de ${wheelCfg.cycleWeeks} semanas).`,
+          details: [
+            `Rueda estacional activa: ${wheelCfg.label} (${wheelCfg.monthsLabel})`,
+            `Reglas de la Tabla Madre cargadas: ${nextRules.length}`,
+          ],
+        });
+        return {
+          ...school,
+          normativeProfileId: 'ecocomedores_canarias',
+          seasonalWheel: nextWheel,
+          rules: nextRules,
+          auditLogs: appendAuditLog(school.auditLogs, entry),
+        };
+      }
+
+      const nextRules = syncCostRuleBudget(
+        structuredClone(
+          globalConfig.masterCatalog.rules.length > 0
+            ? globalConfig.masterCatalog.rules
+            : INITIAL_RULES
+        ),
+        school.maxDailyBudget
+      );
+      const entry = createAuditEntry({
+        author: prev.currentUser,
+        schoolId: school.id,
+        schoolName: school.name,
+        scope: 'rules',
+        action: 'update',
+        entityName: 'Normativa base CEPlus',
+        summary: 'Se activó el perfil de normativa base de CEPlus.',
+      });
+      return {
+        ...school,
+        normativeProfileId: 'base',
+        rules: nextRules,
+        auditLogs: appendAuditLog(school.auditLogs, entry),
+      };
+    });
+  };
+
+  const handleChangeSeasonalWheel = (wheel: SeasonalWheelId) => {
+    updateActiveSchool((school, prev) => {
+      const wheelCfg = SEASONAL_WHEELS[wheel];
+      const entry = createAuditEntry({
+        author: prev.currentUser,
+        schoolId: school.id,
+        schoolName: school.name,
+        scope: 'rules',
+        action: 'update',
+        entityName: `Ciclo estacional — ${wheelCfg.label}`,
+        summary: `Ciclo estacional actualizado a ${wheelCfg.label} (${wheelCfg.cycleWeeks} semanas · ${wheelCfg.monthsLabel}).`,
+      });
+      return {
+        ...school,
+        seasonalWheel: wheel,
         auditLogs: appendAuditLog(school.auditLogs, entry),
       };
     });
@@ -1961,6 +2159,17 @@ export default function App() {
         if (h) holidayDays[dayInfo.dayOfWeek] = h;
       }
 
+      const activeProfile = inferNormativeProfileIdFromRules(
+        school.rules,
+        school.normativeProfileId
+      );
+      const cycleWeeks =
+        activeProfile === 'ecocomedores_canarias'
+          ? getSeasonalWheelCycleWeeks(
+              school.seasonalWheel ?? getDefaultSeasonalWheelForDate()
+            )
+          : 6;
+
       const result = generateViableWeekMenu(
         0,
         weekInfo.rangeLabel,
@@ -1974,6 +2183,7 @@ export default function App() {
           menusByDate: school.menusByDate,
           targetMondayKey: weekInfo.mondayKey,
           holidaysByDate: resolvedHolidays,
+          cycleWeeks,
         }
       );
 
@@ -2399,6 +2609,9 @@ export default function App() {
     const hydratedTarget: AppStateData = {
       ...targetWorkspace,
       activeSchoolId: chosenSchoolId,
+      deliveryNotesArchive: Array.isArray(targetWorkspace.deliveryNotesArchive)
+        ? targetWorkspace.deliveryNotesArchive
+        : loadDeliveryNotesArchive(targetUser.email),
     };
 
     hydratedUserIdRef.current = targetUser.id;
@@ -2619,6 +2832,10 @@ export default function App() {
         onLogout={handleLogout}
         branding={globalConfig.branding}
         isForeignSupportMode={isForeignSupportMode}
+        cloudSyncStatus={cloudSyncStatus}
+        lastSyncedAt={lastSyncedAt}
+        cloudSyncError={cloudSyncError}
+        onManualCloudSync={() => void handleManualCloudSync()}
         counts={{
           schools: state.schools.length,
           globalSchools: globalSchoolsCount,
@@ -2892,12 +3109,21 @@ export default function App() {
                 key={activeSchool.id}
                 schoolName={activeSchool.name}
                 rules={activeSchool.rules}
+                activeProfileId={inferNormativeProfileIdFromRules(
+                  activeSchool.rules,
+                  activeSchool.normativeProfileId
+                )}
+                seasonalWheel={
+                  activeSchool.seasonalWheel ?? getDefaultSeasonalWheelForDate()
+                }
                 normativeDocuments={activeSchool.normativeDocuments ?? []}
                 allowNormativePdfAI={allowNormativePdfAI}
                 onUpdateRule={handleUpdateRule}
                 onAddRule={handleAddRule}
                 onDeleteRule={handleDeleteRule}
                 onResetDefaultRules={handleResetDefaultRules}
+                onApplyNormativeProfile={handleApplyNormativeProfile}
+                onChangeSeasonalWheel={handleChangeSeasonalWheel}
                 onApplyNormativeDocument={handleApplyNormativeDocument}
               />
             ) : (
@@ -3012,6 +3238,50 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* Notificación discreta de error de sincronización en la nube (solo visible si ocurre un error real) */}
+      {cloudSyncError && (
+        <div
+          data-testid="cloud-sync-error-toast"
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 flex max-w-md items-start gap-3 rounded-lg border border-rose-200 bg-white px-4 py-3 text-xs text-slate-800 shadow-lg"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-rose-800">
+              Error al sincronizar con la nube:{' '}
+              <span className="font-normal text-slate-700">{cloudSyncError}</span>
+            </p>
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRetryCloudSync()}
+                disabled={retryingCloudSync}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${retryingCloudSync ? 'animate-spin' : ''}`}
+                />
+                {retryingCloudSync ? 'Reintentando...' : 'Reintentar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCloudSyncError(null)}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-700"
+              >
+                Ocultar
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCloudSyncError(null)}
+            aria-label="Cerrar aviso de sincronización"
+            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

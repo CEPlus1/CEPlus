@@ -95,6 +95,10 @@ const KIND_LABELS: Record<RegulatoryRule['kind'], string> = {
   max_average_cost: 'Techo de coste',
   sourcing_percentage: 'Sostenibilidad / Origen %',
   hygiene_guideline: 'Directriz APPCC / Higiene',
+  daily_vegetables: 'Verduras diarias (2 aportes)',
+  carb_base_frequency: 'Hidrato complejo (1.er plato)',
+  processed_meat_limit: 'Límite ultraprocesados',
+  no_same_day_duplicate: 'Sin duplicar en el día',
 };
 
 export function NormativeDocumentImporter({

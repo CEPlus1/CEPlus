@@ -1,14 +1,35 @@
-import { Leaf, MapPin, Plus, RotateCcw, ShieldCheck, Trash2, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Leaf,
+  MapPin,
+  Plus,
+  RotateCcw,
+  Scale,
+  ShieldCheck,
+  Snowflake,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { FormEvent, useState } from 'react';
+import {
+  CARB_BASE_LABELS,
+  ECOCOMEDORES_CANARIAS_PROFILE,
+  SEASONAL_WHEELS,
+} from '../data/ecocomedoresProfile';
 import {
   CULINARY_TECHNIQUES,
   CulinaryTechnique,
   NUTRITIONAL_GROUPS,
   NormativeDocumentRecord,
   NormativeHygieneGuideline,
+  NormativeProfileId,
   NutritionalGroup,
   RegulatoryRule,
   RulePeriod,
+  SeasonalWheelId,
   SourcingMetric,
 } from '../types';
 import { ReviewableNormativeRule } from '../utils/normativeAnalysis';
@@ -17,12 +38,19 @@ import { NormativeDocumentImporter } from './NormativeDocumentImporter';
 interface RulesViewProps {
   schoolName: string;
   rules: RegulatoryRule[];
+  activeProfileId: NormativeProfileId;
+  seasonalWheel: SeasonalWheelId;
   normativeDocuments: NormativeDocumentRecord[];
   allowNormativePdfAI?: boolean;
   onUpdateRule: (rule: RegulatoryRule) => void;
   onAddRule: (rule: RegulatoryRule) => void;
   onDeleteRule: (id: string) => void;
   onResetDefaultRules: () => void;
+  onApplyNormativeProfile: (
+    profileId: NormativeProfileId,
+    wheel?: SeasonalWheelId
+  ) => void;
+  onChangeSeasonalWheel: (wheel: SeasonalWheelId) => void;
   onApplyNormativeDocument: (params: {
     fileName: string;
     programName: string;
@@ -41,14 +69,19 @@ type NewRuleKindOption =
 export function RulesView({
   schoolName,
   rules,
+  activeProfileId,
+  seasonalWheel,
   normativeDocuments,
   allowNormativePdfAI = true,
   onUpdateRule,
   onAddRule,
   onDeleteRule,
   onResetDefaultRules,
+  onApplyNormativeProfile,
+  onChangeSeasonalWheel,
   onApplyNormativeDocument,
 }: RulesViewProps) {
+  const [showTablaMadre, setShowTablaMadre] = useState(true);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -188,6 +221,232 @@ export function RulesView({
         </div>
       </div>
 
+      {/* Selector de Perfil Normativo Oficial y Ciclos Estacionales */}
+      <section
+        data-testid="normative-profile-section"
+        className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+      >
+        <div className="border-b border-slate-200 px-5 py-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <Scale
+              className="h-4 w-4 text-emerald-800 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                Perfil normativo oficial
+              </h2>
+              <p className="text-xs text-slate-500">
+                Selecciona el marco de referencia sanitario para cargar automáticamente sus frecuencias semanales y reglas de validación.
+              </p>
+            </div>
+          </div>
+          {activeProfileId === 'ecocomedores_canarias' && (
+            <span className="text-xs font-mono font-semibold tabular-nums text-emerald-800 whitespace-nowrap shrink-0">
+              {SEASONAL_WHEELS[seasonalWheel].label} ·{' '}
+              {SEASONAL_WHEELS[seasonalWheel].cycleWeeks} semanas
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+          {/* Opción 1: Normativa base CEPlus */}
+          <div
+            data-testid="profile-option-base"
+            className={`p-5 flex flex-col justify-between gap-4 transition-colors ${
+              activeProfileId === 'base' ? 'bg-emerald-50/40' : 'bg-white'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Normativa base CEPlus
+                </h3>
+                {activeProfileId === 'base' && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Perfil activo
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                Frecuencias generales de comedor escolar: 2–3 legumbres, mín. 2 pescados (1 azul), 4–5 frutas frescas, máx. 1 fritura, sin repetir grupo en días seguidos y techo de coste.
+              </p>
+            </div>
+            <div>
+              <button
+                type="button"
+                data-testid="activate-profile-base-btn"
+                disabled={activeProfileId === 'base'}
+                onClick={() => onApplyNormativeProfile('base')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-default whitespace-nowrap"
+              >
+                {activeProfileId === 'base'
+                  ? 'Perfil en uso'
+                  : 'Activar normativa base'}
+              </button>
+            </div>
+          </div>
+
+          {/* Opción 2: Ecocomedores de Canarias */}
+          <div
+            data-testid="profile-option-ecocomedores"
+            className={`p-5 flex flex-col justify-between gap-4 transition-colors ${
+              activeProfileId === 'ecocomedores_canarias'
+                ? 'bg-emerald-50/40'
+                : 'bg-white'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  {ECOCOMEDORES_CANARIAS_PROFILE.name}
+                </h3>
+                {activeProfileId === 'ecocomedores_canarias' && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Perfil activo
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                Tabla Madre de Frecuencias Semanales oficial: verduras diarias (2 aportes/día), 5 bases de 1.er plato (pasta, arroz, papa, batata y legumbre), proteínas equilibradas en 2.º plato, límite estricto de carne roja, 0 procesados, AOVE y control diario anti-duplicidad.
+              </p>
+            </div>
+            <div>
+              <button
+                type="button"
+                data-testid="activate-profile-ecocomedores-btn"
+                onClick={() =>
+                  onApplyNormativeProfile('ecocomedores_canarias', seasonalWheel)
+                }
+                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeProfileId === 'ecocomedores_canarias'
+                    ? 'border border-emerald-700 bg-white text-emerald-900 hover:bg-emerald-50'
+                    : 'bg-emerald-900 text-white hover:bg-emerald-800'
+                }`}
+              >
+                {activeProfileId === 'ecocomedores_canarias'
+                  ? 'Restaurar Tabla Madre oficial'
+                  : 'Activar Ecocomedores de Canarias'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Configuración de Rueda Estacional y Tabla Madre cuando Ecocomedores está activo */}
+        {activeProfileId === 'ecocomedores_canarias' && (
+          <div className="border-t border-slate-200 bg-slate-50/60 px-5 py-4 space-y-4">
+            <div className="flex flex-col gap-2.5">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  Ciclo estacional (Rueda de menús)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Ajusta la ventana de rotación del generador automático según la estación del curso escolar.
+                </p>
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Seleccionar rueda estacional de Ecocomedores de Canarias"
+                className="inline-flex flex-wrap rounded-md border border-slate-300 bg-white p-0.5 self-start"
+              >
+                {(['frio', 'calor'] as SeasonalWheelId[]).map((wheelId) => {
+                  const cfg = SEASONAL_WHEELS[wheelId];
+                  const selected = seasonalWheel === wheelId;
+                  return (
+                    <button
+                      key={wheelId}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-testid={`wheel-option-${wheelId}`}
+                      onClick={() => onChangeSeasonalWheel(wheelId)}
+                      className={`inline-flex items-center gap-2 rounded px-3 py-1.5 text-xs transition-colors whitespace-nowrap ${
+                        selected
+                          ? 'bg-emerald-900 font-semibold text-white'
+                          : 'text-slate-700 hover:bg-slate-50 font-medium'
+                      }`}
+                    >
+                      {wheelId === 'frio' ? (
+                        <Snowflake className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{cfg.label}</span>
+                      <span
+                        className={`font-mono text-[11px] tabular-nums ${
+                          selected ? 'text-emerald-100' : 'text-slate-500'
+                        }`}
+                      >
+                        ({cfg.cycleWeeks} sem · {cfg.monthsLabel})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Tabla Madre de Frecuencias Semanales */}
+            <div className="border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                data-testid="tabla-madre-toggle"
+                onClick={() => setShowTablaMadre((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-xs font-semibold text-slate-800 hover:text-emerald-900"
+              >
+                <span>
+                  Tabla Madre de Frecuencias Semanales (Lunes a Viernes) — Ecocomedores de Canarias
+                </span>
+                <span className="inline-flex items-center gap-1 text-slate-500 font-medium">
+                  {showTablaMadre ? 'Ocultar referencia' : 'Ver tabla completa'}
+                  {showTablaMadre ? (
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </span>
+              </button>
+
+              {showTablaMadre && (
+                <div
+                  data-testid="tabla-madre-table"
+                  className="mt-3 overflow-x-auto rounded-md border border-slate-200 bg-white"
+                >
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <th className="px-3.5 py-2">Bloque</th>
+                        <th className="px-3.5 py-2">Grupo / Alimento</th>
+                        <th className="px-3.5 py-2 whitespace-nowrap">Frecuencia semanal</th>
+                        <th className="px-3.5 py-2">Criterio sanitario</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {ECOCOMEDORES_CANARIAS_PROFILE.tablaMadreRows.map((row) => (
+                        <tr key={`${row.category}-${row.item}`} className="hover:bg-slate-50/70">
+                          <td className="px-3.5 py-2 font-medium text-slate-500 whitespace-nowrap">
+                            {row.category}
+                          </td>
+                          <td className="px-3.5 py-2 font-semibold text-slate-900">
+                            {row.item}
+                          </td>
+                          <td className="px-3.5 py-2 font-mono font-semibold tabular-nums text-emerald-900 whitespace-nowrap">
+                            {row.frequency}
+                          </td>
+                          <td className="px-3.5 py-2 text-slate-600">{row.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Subida y Análisis Documental + Historial de documentos aplicados */}
       {allowNormativePdfAI ? (
         <NormativeDocumentImporter
@@ -279,6 +538,26 @@ export function RulesView({
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>Ámbito {rule.period}</span>
+                      {rule.courseScope && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {rule.courseScope === 'Primero'
+                              ? '1.er plato'
+                              : rule.courseScope === 'Segundo'
+                                ? '2.º plato'
+                                : rule.courseScope === 'Ambos'
+                                  ? '1.er y 2.º plato'
+                                  : rule.courseScope}
+                          </span>
+                        </>
+                      )}
+                      {rule.carbBase && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Base: {CARB_BASE_LABELS[rule.carbBase]}</span>
+                        </>
+                      )}
                       {rule.targetGroups && rule.targetGroups.length > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -429,7 +708,10 @@ export function RulesView({
                   {(rule.kind === 'group_frequency' ||
                     rule.kind === 'fish_frequency' ||
                     rule.kind === 'technique_frequency' ||
-                    rule.kind === 'dessert_group_frequency') && (
+                    rule.kind === 'dessert_group_frequency' ||
+                    rule.kind === 'carb_base_frequency' ||
+                    rule.kind === 'daily_vegetables' ||
+                    rule.kind === 'processed_meat_limit') && (
                     <>
                       <div>
                         <label

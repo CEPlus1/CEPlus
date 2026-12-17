@@ -46,6 +46,12 @@ import {
   formatNumber,
   getRecipeAllergens,
 } from '../utils/calculations';
+import {
+  ECOCOMEDORES_CANARIAS_PROFILE,
+  SEASONAL_WHEELS,
+  getDefaultSeasonalWheelForDate,
+  inferNormativeProfileIdFromRules,
+} from '../data/ecocomedoresProfile';
 import { validateWeekMenu } from '../utils/ruleEngine';
 import { getHolidayDisplayMeta } from '../utils/spanishSchoolCalendar';
 import { SchoolInitialMenuImportPayload } from '../utils/schoolInitialMenuImport';
@@ -225,6 +231,24 @@ export function PlannerView({
   );
 
   const activeValidation = weekValidations[activeWeekIdx] ?? weekValidations[0];
+
+  const activeNormativeProfileId = useMemo(
+    () => inferNormativeProfileIdFromRules(rules, school.normativeProfileId),
+    [rules, school.normativeProfileId]
+  );
+
+  const activeSeasonalWheelCfg = useMemo(
+    () =>
+      SEASONAL_WHEELS[school.seasonalWheel ?? getDefaultSeasonalWheelForDate()],
+    [school.seasonalWheel]
+  );
+
+  const sortedActiveEvaluations = useMemo(() => {
+    const order = { fail: 0, pass: 1, disabled: 2 } as const;
+    return [...activeValidation.evaluations].sort(
+      (a, b) => order[a.status] - order[b.status]
+    );
+  }, [activeValidation.evaluations]);
 
   const failingDayReasonsByWeek = useMemo(() => {
     return weekValidations.map((val) => {
@@ -1394,10 +1418,14 @@ export function PlannerView({
               ])
             );
 
-            const dayIssues = activeFailingDayReasons.get(dayInfo.dayOfWeek) ?? [];
+            const dayIssues = dayCost.hasAnyDish
+              ? (activeFailingDayReasons.get(dayInfo.dayOfWeek) ?? [])
+              : [];
             const dayIncomplete = activeValidation.incompleteDays.find(
               (item) => item.day === dayInfo.dayOfWeek
             );
+            const visibleDayIssues = dayIssues.slice(0, 2);
+            const extraDayIssuesCount = Math.max(0, dayIssues.length - 2);
 
             return (
               <section
@@ -1446,9 +1474,15 @@ export function PlannerView({
                       </span>
                     )}
                     {!holiday && dayIssues.length > 0 && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
-                        <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        Revisar: {dayIssues.join(' · ')}
+                      <span
+                        title={dayIssues.join(' · ')}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-red-700"
+                      >
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Revisar: {visibleDayIssues.join(' · ')}
+                          {extraDayIssuesCount > 0 ? ` (+${extraDayIssuesCount} más)` : ''}
+                        </span>
                       </span>
                     )}
                   </div>
@@ -1706,6 +1740,17 @@ export function PlannerView({
               </span>
             </div>
 
+            {activeNormativeProfileId === 'ecocomedores_canarias' && (
+              <div
+                data-testid="planner-active-profile-meta"
+                className="mt-2 text-[11px] font-medium text-emerald-900"
+              >
+                {ECOCOMEDORES_CANARIAS_PROFILE.shortName} ·{' '}
+                {activeSeasonalWheelCfg.label} ({activeSeasonalWheelCfg.cycleWeeks}{' '}
+                sem)
+              </div>
+            )}
+
             {activeValidation.incompleteDays.length > 0 && (
               <div
                 data-testid="validator-incomplete-days-alert"
@@ -1879,7 +1924,7 @@ export function PlannerView({
           </div>
 
           <ul className="divide-y divide-slate-100">
-            {activeValidation.evaluations.map((ev) => {
+            {sortedActiveEvaluations.map((ev) => {
               const isPass = ev.status === 'pass';
               const isDisabled = ev.status === 'disabled';
 

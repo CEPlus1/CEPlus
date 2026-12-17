@@ -1,4 +1,5 @@
 import {
+  CarbBaseType,
   CourseType,
   DAYS_OF_WEEK,
   DayMenu,
@@ -32,6 +33,241 @@ const DAY_LABELS: Record<DayOfWeek, string> = {
   jueves: 'Jueves',
   viernes: 'Viernes',
 };
+
+export type ProteinFamily =
+  | 'legumbre'
+  | 'pescado'
+  | 'huevo'
+  | 'carne_blanca'
+  | 'carne_roja';
+
+const CARB_LABELS: Record<CarbBaseType, string> = {
+  pasta: 'Pasta',
+  arroz: 'Arroz',
+  papa: 'Papa',
+  batata: 'Batata',
+};
+
+const PROTEIN_LABELS: Record<ProteinFamily, string> = {
+  legumbre: 'Legumbre',
+  pescado: 'Pescado',
+  huevo: 'Huevo',
+  carne_blanca: 'Carne blanca',
+  carne_roja: 'Carne roja',
+};
+
+function normalizeClassifierText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const BATATA_RE = /\b(batata|batatas|boniato|boniatos|camote|camotes)\b/;
+const PASTA_RE =
+  /\b(pasta|macarron|macarrones|espagueti|espaguetis|tallarin|tallarines|fideo|fideos|espiral|espirales|lazo|lazos|penne|fusilli|lasana|canelon|canelones|ravioli|tortellini|codito|coditos|cuscus|couscous)\b/;
+const ARROZ_RE = /\b(arroz|arroces|paella|risotto)\b/;
+const PAPA_RE = /\b(papa|papas|patata|patatas)\b/;
+
+const AROMATIC_ONLY_RE =
+  /\b(ajo|ajos|perejil|cilantro|oregano|laurel|romero|tomillo|comino|pimenton|especia|hierba|albahaca|hierbabuena|menta|eneldo|curcuma|curry)\b/;
+const ONION_ONLY_RE = /\b(cebolla|cebollas|cebolleta|chalota)\b/;
+const STARCHY_TUBER_RE = /\b(papa|papas|patata|patatas|batata|batatas|boniato|boniatos|yuca|name)\b/;
+
+const NON_STARCHY_VEG_NAME_RE =
+  /\b(verdura|verduras|hortaliza|hortalizas|ensalada|ensaladilla|zanahoria|calabacin|calabaza|brocoli|coliflor|espinaca|espinacas|acelga|acelgas|puerro|puerros|berro|berros|tomate|lechuga|pimiento|pimientos|judia verde|judias verdes|berenjena|pepino|repollo|col|lombarda|champinon|champinones|seta|setas|alcachofa|guisante|guisantes|habichuela|pisto|menestra|salteado|parrillada|esparrago|esparragos|remolacha|apio|rucula|canonigos|escarola|bubango)\b/;
+
+const PROCESSED_MEAT_RE =
+  /\b(salchicha|salchichas|frankfurt|nugget|nuggets|embutido|embutidos|fiambre|fiambres|chorizo|salchichon|mortadela|bacon|beicon|panceta|chistorra|butifarra|morcilla|jamon york|jamon cocido|pavo cocido|fuet|salami|san jacobo|flamenquin|varitas de merluza|palitos de cangrejo|surimi|ultraprocesado|ultraprocesados|precocinado|precocinados|sobrasada|pate|choped|chopped|lomo embuchado|longaniza)\b/;
+
+function getLineAverageGrams(line: Recipe['ingredients'][number]): number {
+  return (line.grams.infantil + line.grams.primaria1 + line.grams.primaria2) / 3;
+}
+
+/**
+ * Determina si una receta aporta una ración real de verduras u hortalizas no feculentas
+ * (en el propio plato o en su guarnición), excluyendo tubérculos feculentos (papa/batata)
+ * y simples aromáticos en cantidades mínimas de sofrito (<= 25 g de cebolla/ajo).
+ */
+export function recipeHasNonStarchyVegetables(
+  recipe: Recipe,
+  ingredientsMap: Map<string, Ingredient>
+): boolean {
+  if (recipe.mainGroup === 'Verdura') return true;
+
+  let substantiveVegGrams = 0;
+  let onionOnlyGrams = 0;
+
+  for (const line of recipe.ingredients) {
+    const ing = ingredientsMap.get(line.ingredientId);
+    if (!ing) continue;
+    const normIng = normalizeClassifierText(ing.name);
+    if (STARCHY_TUBER_RE.test(normIng)) continue;
+    if (AROMATIC_ONLY_RE.test(normIng)) continue;
+
+    const avgGrams = getLineAverageGrams(line);
+    const isVegGroup = ing.nutritionalGroup === 'Verdura';
+    const isVegName = NON_STARCHY_VEG_NAME_RE.test(normIng);
+
+    if (ONION_ONLY_RE.test(normIng)) {
+      onionOnlyGrams += avgGrams;
+      continue;
+    }
+
+    if (isVegGroup || isVegName) {
+      substantiveVegGrams += avgGrams;
+    }
+  }
+
+  if (substantiveVegGrams >= 15) return true;
+  if (substantiveVegGrams > 0 && substantiveVegGrams + onionOnlyGrams >= 25) return true;
+  if (onionOnlyGrams >= 40) return true;
+
+  // Respaldo por nombre si la receta aún no tiene escandallo completo
+  if (recipe.ingredients.length === 0) {
+    const normName = normalizeClassifierText(recipe.name);
+    return NON_STARCHY_VEG_NAME_RE.test(normName);
+  }
+
+  return false;
+}
+
+/**
+ * Identifica la base de hidrato de carbono complejo principal de un plato:
+ * 'pasta' | 'arroz' | 'papa' | 'batata' | null.
+ */
+export function classifyRecipeCarbBase(
+  recipe: Recipe,
+  ingredientsMap: Map<string, Ingredient>
+): CarbBaseType | null {
+  // Un plato cuyo grupo principal es Legumbre cuenta como Legumbre, no como papa/arroz/pasta
+  if (recipe.mainGroup === 'Legumbre') return null;
+
+  const normName = normalizeClassifierText(recipe.name);
+
+  // Comprobar batata antes que papa para evitar confusiones
+  if (BATATA_RE.test(normName)) return 'batata';
+  if (PASTA_RE.test(normName)) return 'pasta';
+  if (ARROZ_RE.test(normName)) return 'arroz';
+  if (PAPA_RE.test(normName)) return 'papa';
+
+  // Analizar ingredientes por peso medio neto si el nombre no especifica el hidrato
+  const gramsByCarb: Record<CarbBaseType, number> = {
+    batata: 0,
+    pasta: 0,
+    arroz: 0,
+    papa: 0,
+  };
+
+  for (const line of recipe.ingredients) {
+    const ing = ingredientsMap.get(line.ingredientId);
+    if (!ing) continue;
+    const normIng = normalizeClassifierText(ing.name);
+    const avg = getLineAverageGrams(line);
+    if (BATATA_RE.test(normIng)) gramsByCarb.batata += avg;
+    else if (PASTA_RE.test(normIng)) gramsByCarb.pasta += avg;
+    else if (ARROZ_RE.test(normIng)) gramsByCarb.arroz += avg;
+    else if (PAPA_RE.test(normIng)) gramsByCarb.papa += avg;
+  }
+
+  let bestCarb: CarbBaseType | null = null;
+  let bestGrams = 0;
+  for (const carb of ['batata', 'pasta', 'arroz', 'papa'] as CarbBaseType[]) {
+    if (gramsByCarb[carb] >= 30 && gramsByCarb[carb] > bestGrams) {
+      bestGrams = gramsByCarb[carb];
+      bestCarb = carb;
+    }
+  }
+  return bestCarb;
+}
+
+/**
+ * Clasifica la familia proteica principal de una receta (para controlar duplicidad diaria
+ * entre 1.er y 2.º plato).
+ */
+export function classifyRecipeProteinFamily(
+  recipe: Recipe,
+  ingredientsMap: Map<string, Ingredient>
+): ProteinFamily | null {
+  switch (recipe.mainGroup) {
+    case 'Legumbre':
+      return 'legumbre';
+    case 'Pescado azul':
+    case 'Pescado blanco':
+      return 'pescado';
+    case 'Huevo':
+      return 'huevo';
+    case 'Carne blanca':
+      return 'carne_blanca';
+    case 'Carne roja':
+      return 'carne_roja';
+    default:
+      break;
+  }
+
+  // Si un 1.er plato de verdura o cereal incorpora una proteína sustancial (>= 30 g), detectarla
+  const gramsByProtein: Record<ProteinFamily, number> = {
+    legumbre: 0,
+    pescado: 0,
+    huevo: 0,
+    carne_blanca: 0,
+    carne_roja: 0,
+  };
+  for (const line of recipe.ingredients) {
+    const ing = ingredientsMap.get(line.ingredientId);
+    if (!ing) continue;
+    const avg = getLineAverageGrams(line);
+    if (ing.nutritionalGroup === 'Legumbre') gramsByProtein.legumbre += avg;
+    else if (
+      ing.nutritionalGroup === 'Pescado azul' ||
+      ing.nutritionalGroup === 'Pescado blanco'
+    ) {
+      gramsByProtein.pescado += avg;
+    } else if (ing.nutritionalGroup === 'Huevo') gramsByProtein.huevo += avg;
+    else if (ing.nutritionalGroup === 'Carne blanca') gramsByProtein.carne_blanca += avg;
+    else if (ing.nutritionalGroup === 'Carne roja') gramsByProtein.carne_roja += avg;
+  }
+
+  let bestFamily: ProteinFamily | null = null;
+  let bestGrams = 0;
+  for (const family of [
+    'legumbre',
+    'pescado',
+    'huevo',
+    'carne_blanca',
+    'carne_roja',
+  ] as ProteinFamily[]) {
+    if (gramsByProtein[family] >= 30 && gramsByProtein[family] > bestGrams) {
+      bestGrams = gramsByProtein[family];
+      bestFamily = family;
+    }
+  }
+  return bestFamily;
+}
+
+/**
+ * Detecta si una receta contiene carnes procesadas o ultraprocesados (embutidos, salchichas,
+ * nuggets, fiambres, precocinados, etc.).
+ */
+export function isProcessedMeatRecipe(
+  recipe: Recipe,
+  ingredientsMap: Map<string, Ingredient>
+): boolean {
+  if (PROCESSED_MEAT_RE.test(normalizeClassifierText(recipe.name))) {
+    return true;
+  }
+  for (const line of recipe.ingredients) {
+    const ing = ingredientsMap.get(line.ingredientId);
+    if (!ing) continue;
+    if (PROCESSED_MEAT_RE.test(normalizeClassifierText(ing.name))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function getDayRecipes(
   dayMenu: DayMenu,
@@ -149,41 +385,89 @@ export function validateWeekMenu(
     switch (rule.kind) {
       case 'group_frequency': {
         const targets = rule.targetGroups ?? [];
+        const scope = rule.courseScope;
         const matchedDays: DayOfWeek[] = [];
+        let count = 0;
+
         for (const id of activeDayIds) {
           const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
-          const dayHasGroup =
-            (primero && targets.includes(primero.mainGroup)) ||
-            (segundo && targets.includes(segundo.mainGroup));
-          if (dayHasGroup) matchedDays.push(id);
+          if (scope === 'Primero') {
+            if (primero && targets.includes(primero.mainGroup)) {
+              matchedDays.push(id);
+              count += 1;
+            }
+          } else if (scope === 'Segundo') {
+            if (segundo && targets.includes(segundo.mainGroup)) {
+              matchedDays.push(id);
+              count += 1;
+            }
+          } else if (scope === 'Ambos') {
+            let dayHits = 0;
+            if (primero && targets.includes(primero.mainGroup)) dayHits += 1;
+            if (segundo && targets.includes(segundo.mainGroup)) dayHits += 1;
+            if (dayHits > 0) {
+              matchedDays.push(id);
+              count += dayHits;
+            }
+          } else {
+            const dayHasGroup =
+              (primero && targets.includes(primero.mainGroup)) ||
+              (segundo && targets.includes(segundo.mainGroup));
+            if (dayHasGroup) {
+              matchedDays.push(id);
+              count += 1;
+            }
+          }
         }
-        const count = matchedDays.length;
-        const failsMin = minVal !== undefined && count < minVal;
+
+        // En semanas con menos de 5 días lectivos, las reglas exactas de 1 ración de 1.er plato
+        // (como 1 legumbre 1.º junto a 4 hidratos complejos) permiten 0 para no forzar 5 bases en < 5 días.
+        const effectiveMin =
+          scope === 'Primero' && rawMinVal === 1 && maxVal === 1 && schoolDaysCount < 5
+            ? 0
+            : minVal;
+
+        const failsMin = effectiveMin !== undefined && count < effectiveMin;
         const failsMax = maxVal !== undefined && count > maxVal;
         const pass = !failsMin && !failsMax;
 
-        const targetLabel = formatRange(minVal, maxVal, 'veces/sem');
-        let message = `Cumple: ${count} veces en ${schoolDaysCount} días lectivos.`;
+        const unitSuffix = scope ? 'rac./sem' : 'veces/sem';
+        const scopeDesc =
+          scope === 'Primero'
+            ? ' en 1.er plato'
+            : scope === 'Segundo'
+              ? ' en 2.º plato'
+              : scope === 'Ambos'
+                ? ' entre 1.º y 2.º plato'
+                : '';
+
+        const targetLabel = formatRange(effectiveMin, maxVal, unitSuffix);
+        let message = `Cumple: ${count} ${count === 1 ? 'ración' : 'raciones'}${scopeDesc} en ${schoolDaysCount} días lectivos.`;
         let failingDays: DayOfWeek[] = [];
 
         if (failsMin) {
           const missingDays = activeDayIds.filter((d) => !matchedDays.includes(d));
           failingDays = missingDays;
-          message = `Solo hay ${count} de mínimo ${minVal}. Añade ${targets.join(' / ')} en algún día lectivo libre (${missingDays
+          message = `Solo hay ${count} de mínimo ${effectiveMin}${scopeDesc}. Añade ${targets.join(' / ')} en algún día lectivo libre (${missingDays
             .slice(0, 2)
             .map((d) => DAY_LABELS[d])
             .join(', ')}).`;
         } else if (failsMax) {
           failingDays = matchedDays.slice(maxVal);
-          message = `Excede el máximo (${count}/${maxVal}). Sustituye en ${failingDays
-            .map((d) => DAY_LABELS[d])
-            .join(', ')}.`;
+          const isRedMeat = targets.includes('Carne roja');
+          message = isRedMeat
+            ? `Límite de carne roja superado (${count}/${maxVal} semanal). Sustituye en ${failingDays
+                .map((d) => DAY_LABELS[d])
+                .join(', ')}.`
+            : `Excede el máximo (${count}/${maxVal})${scopeDesc}. Sustituye en ${failingDays
+                .map((d) => DAY_LABELS[d])
+                .join(', ')}.`;
         }
 
         return {
           rule,
           status: pass ? 'pass' : 'fail',
-          actualLabel: `${count} veces`,
+          actualLabel: `${count} ${scope ? (count === 1 ? 'ración' : 'raciones') : 'veces'}`,
           targetLabel,
           message,
           failingDays,
@@ -193,15 +477,22 @@ export function validateWeekMenu(
       case 'fish_frequency': {
         const targets = rule.targetGroups ?? ['Pescado azul', 'Pescado blanco'];
         const subGroup = rule.requiredSubGroup ?? 'Pescado azul';
+        const configuredMinSub =
+          rule.minSubGroupCount !== undefined ? rule.minSubGroupCount : 1;
         const minSub =
-          schoolDaysCount <= 1 ? 0 : Math.min(rule.minSubGroupCount ?? 1, minVal ?? 1);
+          schoolDaysCount <= 1 || configuredMinSub <= 0
+            ? 0
+            : Math.min(configuredMinSub, minVal ?? 1);
 
         const fishDays: DayOfWeek[] = [];
         const blueFishDays: DayOfWeek[] = [];
 
         for (const id of activeDayIds) {
           const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
-          const dishes = [primero, segundo].filter((d): d is Recipe => Boolean(d));
+          const dishes =
+            rule.courseScope === 'Segundo'
+              ? [segundo].filter((d): d is Recipe => Boolean(d))
+              : [primero, segundo].filter((d): d is Recipe => Boolean(d));
           if (dishes.some((d) => targets.includes(d.mainGroup))) {
             fishDays.push(id);
           }
@@ -220,8 +511,11 @@ export function validateWeekMenu(
         const targetLabel =
           minSub > 0
             ? `Mín. ${minVal ?? 2} (${minSub} azul)`
-            : `Mín. ${minVal ?? 1}`;
-        let message = `Cumple: ${totalFish} pescados (${totalBlue} azul).`;
+            : formatRange(minVal, maxVal, 'rac./sem');
+        let message =
+          minSub > 0
+            ? `Cumple: ${totalFish} pescados (${totalBlue} azul).`
+            : `Cumple: ${totalFish} ${totalFish === 1 ? 'ración' : 'raciones'} de pescado (${totalBlue} azul).`;
         let failingDays: DayOfWeek[] = [];
 
         if (failsMin || failsSub) {
@@ -329,18 +623,25 @@ export function validateWeekMenu(
         const failsMax = effectiveMax !== undefined && count > effectiveMax;
         const pass = !failsMin && !failsMax;
 
-        const targetLabel = formatRange(minVal, effectiveMax, 'veces/sem');
-        let message = `Cumple: ${count} de ${schoolDaysCount} días lectivos con fruta fresca de postre.`;
+        const targetLabel = formatRange(minVal, effectiveMax, 'días/sem');
+        const dessertNoun =
+          targets.length === 1 && targets[0] === 'Fruta'
+            ? 'fruta fresca'
+            : targets.length === 1 && targets[0] === 'Lácteo'
+              ? 'lácteo (yogur natural)'
+              : targets.join(' / ').toLowerCase();
+
+        let message = `Cumple: ${count} de ${schoolDaysCount} días lectivos con ${dessertNoun} de postre.`;
         let failingDays: DayOfWeek[] = [];
 
         if (failsMin) {
           failingDays = nonMatchedDays;
-          message = `Solo ${count} de mínimo ${minVal} días con fruta fresca. Cambia el postre en ${nonMatchedDays
+          message = `Solo ${count} de mínimo ${minVal} días con ${dessertNoun}. Cambia el postre en ${nonMatchedDays
             .map((d) => DAY_LABELS[d])
             .join(', ')}.`;
         } else if (failsMax) {
           failingDays = matchedDays.slice(effectiveMax);
-          message = `Excede máximo (${count}/${effectiveMax}) en ${failingDays
+          message = `Excede máximo de ${dessertNoun} (${count}/${effectiveMax}) en ${failingDays
             .map((d) => DAY_LABELS[d])
             .join(', ')}.`;
         }
@@ -356,8 +657,18 @@ export function validateWeekMenu(
       }
 
       case 'no_consecutive_group': {
-        const conflicts: { day: DayOfWeek; prevDay: DayOfWeek; group: NutritionalGroup }[] = [];
+        const conflicts: { day: DayOfWeek; prevDay: DayOfWeek; group: string }[] = [];
         const failingDaySet = new Set<DayOfWeek>();
+
+        const getConsecutiveKey = (recipe: Recipe): { key: string; label: string } => {
+          if (rule.distinguishCarbBases && recipe.mainGroup === 'Cereal/Patata') {
+            const carb = classifyRecipeCarbBase(recipe, ingredientsMap);
+            if (carb) {
+              return { key: `carb:${carb}`, label: CARB_LABELS[carb] };
+            }
+          }
+          return { key: recipe.mainGroup, label: recipe.mainGroup };
+        };
 
         for (let i = 1; i < DAYS_OF_WEEK.length; i++) {
           const prevDayId = DAYS_OF_WEEK[i - 1].id;
@@ -369,23 +680,31 @@ export function validateWeekMenu(
           const prev = getDayRecipes(week.days[prevDayId], recipesMap);
           const curr = getDayRecipes(week.days[currDayId], recipesMap);
 
-          if (prev.primero && curr.primero && prev.primero.mainGroup === curr.primero.mainGroup) {
-            conflicts.push({
-              day: currDayId,
-              prevDay: prevDayId,
-              group: curr.primero.mainGroup,
-            });
-            failingDaySet.add(prevDayId);
-            failingDaySet.add(currDayId);
+          if (prev.primero && curr.primero) {
+            const prevK = getConsecutiveKey(prev.primero);
+            const currK = getConsecutiveKey(curr.primero);
+            if (prevK.key === currK.key) {
+              conflicts.push({
+                day: currDayId,
+                prevDay: prevDayId,
+                group: currK.label,
+              });
+              failingDaySet.add(prevDayId);
+              failingDaySet.add(currDayId);
+            }
           }
-          if (prev.segundo && curr.segundo && prev.segundo.mainGroup === curr.segundo.mainGroup) {
-            conflicts.push({
-              day: currDayId,
-              prevDay: prevDayId,
-              group: curr.segundo.mainGroup,
-            });
-            failingDaySet.add(prevDayId);
-            failingDaySet.add(currDayId);
+          if (prev.segundo && curr.segundo) {
+            const prevK = getConsecutiveKey(prev.segundo);
+            const currK = getConsecutiveKey(curr.segundo);
+            if (prevK.key === currK.key) {
+              conflicts.push({
+                day: currDayId,
+                prevDay: prevDayId,
+                group: currK.label,
+              });
+              failingDaySet.add(prevDayId);
+              failingDaySet.add(currDayId);
+            }
           }
         }
 
@@ -497,6 +816,185 @@ export function validateWeekMenu(
           failingDays: [],
         };
       }
+
+      case 'daily_vegetables': {
+        const compliantDays: DayOfWeek[] = [];
+        const missingDetails: string[] = [];
+        const failingDays: DayOfWeek[] = [];
+
+        for (const id of activeDayIds) {
+          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
+          const firstHasVeg = primero
+            ? recipeHasNonStarchyVegetables(primero, ingredientsMap)
+            : false;
+          const secondHasVeg = segundo
+            ? recipeHasNonStarchyVegetables(segundo, ingredientsMap)
+            : false;
+
+          if (firstHasVeg && secondHasVeg) {
+            compliantDays.push(id);
+          } else {
+            failingDays.push(id);
+            const missingSlots =
+              !firstHasVeg && !secondHasVeg
+                ? '1.º y 2.º'
+                : !firstHasVeg
+                  ? '1.º'
+                  : '2.º/guarnición';
+            missingDetails.push(`${DAY_LABELS[id]} (falta en ${missingSlots})`);
+          }
+        }
+
+        const requiredDays =
+          minVal !== undefined
+            ? Math.min(schoolDaysCount, minVal)
+            : schoolDaysCount;
+        const pass = compliantDays.length >= requiredDays;
+
+        return {
+          rule,
+          status: pass ? 'pass' : 'fail',
+          actualLabel: `${compliantDays.length} / ${schoolDaysCount} días`,
+          targetLabel: `${requiredDays} días/sem (2 aportes)`,
+          message: pass
+            ? `Cumple: verduras y hortalizas presentes en 1.º y 2.º plato los ${compliantDays.length} días lectivos.`
+            : `Faltan verduras diarias (mín. 2 aportes/día): ${missingDetails.slice(0, 3).join(', ')}${missingDetails.length > 3 ? ` y ${missingDetails.length - 3} más` : ''}.`,
+          failingDays: pass ? [] : failingDays,
+        };
+      }
+
+      case 'carb_base_frequency': {
+        const targetCarb: CarbBaseType = rule.carbBase ?? 'pasta';
+        const scope = rule.courseScope ?? 'Primero';
+        const matchedDays: DayOfWeek[] = [];
+
+        for (const id of activeDayIds) {
+          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
+          const candidate = scope === 'Segundo' ? segundo : primero;
+          if (
+            candidate &&
+            classifyRecipeCarbBase(candidate, ingredientsMap) === targetCarb
+          ) {
+            matchedDays.push(id);
+          }
+        }
+
+        // En semanas con festivos (< 5 días lectivos), las 5 bases de 1.er plato no caben a la vez:
+        // se relaja el mínimo a 0 manteniendo el máximo en 1 para evitar falsos incumplimientos.
+        const effectiveMin =
+          rawMinVal === 1 && maxVal === 1 && schoolDaysCount < 5 ? 0 : minVal;
+        const count = matchedDays.length;
+        const failsMin = effectiveMin !== undefined && count < effectiveMin;
+        const failsMax = maxVal !== undefined && count > maxVal;
+        const pass = !failsMin && !failsMax;
+
+        const carbLabel = CARB_LABELS[targetCarb];
+        const targetLabel = formatRange(effectiveMin, maxVal, 'rac./sem');
+        let failingDays: DayOfWeek[] = [];
+        let message = `Cumple: ${count} ${count === 1 ? 'ración' : 'raciones'} semanal de ${carbLabel.toLowerCase()} en ${scope === 'Segundo' ? '2.º' : '1.er'} plato.`;
+
+        if (failsMin) {
+          const freeDays = activeDayIds.filter((d) => !matchedDays.includes(d));
+          failingDays = freeDays;
+          message = `Falta ${carbLabel.toLowerCase()} en 1.er plato (${count}/${effectiveMin} semanal). Incluye una receta con base de ${carbLabel.toLowerCase()}.`;
+        } else if (failsMax) {
+          failingDays = matchedDays.slice(maxVal);
+          message = `Excede la frecuencia semanal de ${carbLabel.toLowerCase()} (${count}/${maxVal}). Sustituye en ${failingDays
+            .map((d) => DAY_LABELS[d])
+            .join(', ')}.`;
+        }
+
+        return {
+          rule,
+          status: pass ? 'pass' : 'fail',
+          actualLabel: `${count} ${count === 1 ? 'ración' : 'raciones'}`,
+          targetLabel,
+          message,
+          failingDays,
+        };
+      }
+
+      case 'processed_meat_limit': {
+        const maxAllowed = maxVal ?? 0;
+        const offendingDays: DayOfWeek[] = [];
+        const offendingNames: string[] = [];
+
+        for (const id of activeDayIds) {
+          const { primero, segundo, postre } = getDayRecipes(week.days[id], recipesMap);
+          const dishes = [primero, segundo, postre].filter((d): d is Recipe =>
+            Boolean(d)
+          );
+          const hit = dishes.find((d) => isProcessedMeatRecipe(d, ingredientsMap));
+          if (hit) {
+            offendingDays.push(id);
+            offendingNames.push(`${DAY_LABELS[id]} (${hit.name})`);
+          }
+        }
+
+        const count = offendingDays.length;
+        const pass = count <= maxAllowed;
+
+        return {
+          rule,
+          status: pass ? 'pass' : 'fail',
+          actualLabel: `${count} ${count === 1 ? 'ración' : 'raciones'}`,
+          targetLabel: `${maxAllowed} rac./sem`,
+          message: pass
+            ? 'Cumple: 0 carnes procesadas ni ultraprocesados en la semana.'
+            : `Alerta: presencia de carne procesada o ultraprocesado (${count}, máx. ${maxAllowed}) en ${offendingNames.join(', ')}.`,
+          failingDays: pass ? [] : offendingDays,
+        };
+      }
+
+      case 'no_same_day_duplicate': {
+        const conflicts: { day: DayOfWeek; reason: string }[] = [];
+        const failingDays: DayOfWeek[] = [];
+
+        for (const id of activeDayIds) {
+          const { primero, segundo } = getDayRecipes(week.days[id], recipesMap);
+          if (!primero || !segundo) continue;
+
+          const pProtein = classifyRecipeProteinFamily(primero, ingredientsMap);
+          const sProtein = classifyRecipeProteinFamily(segundo, ingredientsMap);
+          const pCarb = classifyRecipeCarbBase(primero, ingredientsMap);
+          const sCarb = classifyRecipeCarbBase(segundo, ingredientsMap);
+
+          const dayProblems: string[] = [];
+          if (pProtein && sProtein) {
+            const bothMeat =
+              (pProtein === 'carne_blanca' || pProtein === 'carne_roja') &&
+              (sProtein === 'carne_blanca' || sProtein === 'carne_roja');
+            if (pProtein === sProtein || bothMeat) {
+              const label =
+                pProtein === sProtein ? PROTEIN_LABELS[pProtein] : 'Carne';
+              dayProblems.push(`proteína (${label})`);
+            }
+          }
+          if (pCarb && sCarb && pCarb === sCarb) {
+            dayProblems.push(`hidrato (${CARB_LABELS[pCarb]})`);
+          }
+
+          if (dayProblems.length > 0) {
+            failingDays.push(id);
+            conflicts.push({
+              day: id,
+              reason: `${DAY_LABELS[id]}: repite ${dayProblems.join(' y ')} en 1.º y 2.º`,
+            });
+          }
+        }
+
+        const pass = conflicts.length === 0;
+        return {
+          rule,
+          status: pass ? 'pass' : 'fail',
+          actualLabel: pass ? '0 duplicidades' : `${conflicts.length} día(s)`,
+          targetLabel: '0 duplicidades/día',
+          message: pass
+            ? 'Cumple: ningún día repite grupo proteico ni hidrato entre 1.er y 2.º plato.'
+            : conflicts.map((c) => c.reason).join(' · '),
+          failingDays,
+        };
+      }
     }
   });
 
@@ -558,6 +1056,8 @@ export interface MenuGenerationHistoryOptions {
   targetMondayKey: string;
   /** Festivos resueltos por fecha ISO (para ignorar posibles platos huérfanos en festivos) */
   holidaysByDate?: Record<string, HolidayEntry>;
+  /** Duración del ciclo de rotación en semanas (por defecto 6; ej. 4 para Rueda de Frío, 6 para Rueda de Calor) */
+  cycleWeeks?: number;
 }
 
 export interface RecipeHistoryAnalysis {
@@ -654,6 +1154,10 @@ export function analyzeRecentMenuHistory(
   }
 
   const holidays = history.holidaysByDate ?? {};
+  const cycleWindowDays =
+    history.cycleWeeks && history.cycleWeeks >= 3
+      ? history.cycleWeeks * 7
+      : SIX_WEEKS_DAYS;
   const sortedEntries = Object.entries(history.menusByDate)
     .filter(([dateKey, dayMenu]) => {
       if (!dayMenu || holidays[dateKey]) return false;
@@ -671,7 +1175,7 @@ export function analyzeRecentMenuHistory(
     const daysAgo = Math.round((targetUtc - entryUtc) / MS_PER_DAY);
     if (daysAgo <= 0) continue;
 
-    if (daysAgo <= SIX_WEEKS_DAYS) {
+    if (daysAgo <= cycleWindowDays) {
       analyzedDaysIn6Weeks++;
     }
 
@@ -691,7 +1195,7 @@ export function analyzeRecentMenuHistory(
         lastServedDateByRecipeId.set(id, dateKey);
         daysSinceLastServedByRecipeId.set(id, daysAgo);
       }
-      if (daysAgo <= SIX_WEEKS_DAYS) {
+      if (daysAgo <= cycleWindowDays) {
         servedInLast6Weeks.add(id);
       }
       if (daysAgo <= THREE_WEEKS_DAYS) {
@@ -1238,8 +1742,114 @@ export function generateViableWeekMenu(
     return a.cost < b.cost;
   };
 
+  const isEcocomedoresMode = rules.some(
+    (r) =>
+      r.enabled &&
+      (r.kind === 'carb_base_frequency' ||
+        r.kind === 'daily_vegetables' ||
+        r.kind === 'no_same_day_duplicate')
+  );
+
+  // Buckets precalculados para el perfil Ecocomedores de Canarias (Tabla Madre de Frecuencias)
+  const ecoNonProcessedPrimeros = primeros.filter(
+    (r) => !isProcessedMeatRecipe(r, ingredientsMap)
+  );
+  const ecoNonProcessedSegundos = segundos.filter(
+    (r) => !isProcessedMeatRecipe(r, ingredientsMap)
+  );
+  const ecoPrimerosBase =
+    ecoNonProcessedPrimeros.length > 0 ? ecoNonProcessedPrimeros : primeros;
+  const ecoSegundosBase =
+    ecoNonProcessedSegundos.length > 0 ? ecoNonProcessedSegundos : segundos;
+
+  const preferVegFirst = (pool: Recipe[]): Recipe[] => {
+    const withVeg = pool.filter((r) => recipeHasNonStarchyVegetables(r, ingredientsMap));
+    const withoutVeg = pool.filter(
+      (r) => !recipeHasNonStarchyVegetables(r, ingredientsMap)
+    );
+    return [...withVeg, ...withoutVeg];
+  };
+
+  type EcoFirstSlot = 'pasta' | 'arroz' | 'papa' | 'batata' | 'legumbre';
+  type EcoSecondSlot =
+    | 'legumbre'
+    | 'pescado'
+    | 'huevo'
+    | 'carne_blanca'
+    | 'carne_roja';
+
+  const ecoFirstPoolsRaw: Record<EcoFirstSlot, Recipe[]> = {
+    pasta: ecoPrimerosBase.filter(
+      (r) => classifyRecipeCarbBase(r, ingredientsMap) === 'pasta'
+    ),
+    arroz: ecoPrimerosBase.filter(
+      (r) => classifyRecipeCarbBase(r, ingredientsMap) === 'arroz'
+    ),
+    papa: ecoPrimerosBase.filter(
+      (r) => classifyRecipeCarbBase(r, ingredientsMap) === 'papa'
+    ),
+    batata: ecoPrimerosBase.filter(
+      (r) => classifyRecipeCarbBase(r, ingredientsMap) === 'batata'
+    ),
+    legumbre: ecoPrimerosBase.filter((r) => r.mainGroup === 'Legumbre'),
+  };
+
+  const ecoSecondPoolsRaw: Record<EcoSecondSlot, Recipe[]> = {
+    legumbre: ecoSegundosBase.filter((r) => r.mainGroup === 'Legumbre'),
+    pescado: ecoSegundosBase.filter(
+      (r) =>
+        (r.mainGroup === 'Pescado azul' || r.mainGroup === 'Pescado blanco') &&
+        r.technique !== 'Fritura'
+    ),
+    huevo: ecoSegundosBase.filter((r) => r.mainGroup === 'Huevo'),
+    carne_blanca: ecoSegundosBase.filter((r) => r.mainGroup === 'Carne blanca'),
+    carne_roja: ecoSegundosBase.filter((r) => r.mainGroup === 'Carne roja'),
+  };
+
+  // Si todo el pescado del catálogo es fritura, aceptarlo como respaldo
+  if (ecoSecondPoolsRaw.pescado.length === 0) {
+    ecoSecondPoolsRaw.pescado = ecoSegundosBase.filter(
+      (r) => r.mainGroup === 'Pescado azul' || r.mainGroup === 'Pescado blanco'
+    );
+  }
+
+  const ecoFirstPatterns: EcoFirstSlot[][] = [
+    ['legumbre', 'pasta', 'papa', 'arroz', 'batata'],
+    ['pasta', 'legumbre', 'batata', 'papa', 'arroz'],
+    ['arroz', 'papa', 'legumbre', 'batata', 'pasta'],
+    ['papa', 'arroz', 'pasta', 'legumbre', 'batata'],
+    ['batata', 'pasta', 'arroz', 'papa', 'legumbre'],
+    ['legumbre', 'arroz', 'batata', 'pasta', 'papa'],
+  ];
+
+  const ecoSecondTemplates: EcoSecondSlot[][] = [
+    ['pescado', 'legumbre', 'huevo', 'pescado', 'carne_blanca'],
+    ['carne_blanca', 'pescado', 'legumbre', 'huevo', 'pescado'],
+    ['pescado', 'huevo', 'legumbre', 'carne_blanca', 'legumbre'],
+    ['huevo', 'legumbre', 'pescado', 'legumbre', 'carne_roja'],
+    ['pescado', 'legumbre', 'huevo', 'carne_blanca', 'carne_roja'],
+    ['carne_blanca', 'legumbre', 'pescado', 'huevo', 'legumbre'],
+    ['legumbre', 'pescado', 'huevo', 'carne_roja', 'pescado'],
+    ['pescado', 'carne_blanca', 'huevo', 'legumbre', 'pescado'],
+  ];
+
+  const hasSameDayConflict = (primero: Recipe, segundo: Recipe): boolean => {
+    const pProt = classifyRecipeProteinFamily(primero, ingredientsMap);
+    const sProt = classifyRecipeProteinFamily(segundo, ingredientsMap);
+    if (pProt && sProt) {
+      const bothMeat =
+        (pProt === 'carne_blanca' || pProt === 'carne_roja') &&
+        (sProt === 'carne_blanca' || sProt === 'carne_roja');
+      if (pProt === sProt || bothMeat) return true;
+    }
+    const pCarb = classifyRecipeCarbBase(primero, ingredientsMap);
+    const sCarb = classifyRecipeCarbBase(segundo, ingredientsMap);
+    if (pCarb && sCarb && pCarb === sCarb) return true;
+    return false;
+  };
+
   let bestCandidate: ScoredCandidate | null = null;
-  const totalAttempts = 160;
+  const totalAttempts = isEcocomedoresMode ? 180 : 160;
 
   for (let attempt = 0; attempt < totalAttempts; attempt++) {
     const shift = seedOffset + attempt;
@@ -1267,12 +1877,130 @@ export function generateViableWeekMenu(
 
     const pList: Recipe[] = new Array(5);
     const sList: Recipe[] = new Array(5);
-    const dList = buildDessertSequence(shift, attempt % 3 === 2);
+    const dList = buildDessertSequence(
+      shift,
+      isEcocomedoresMode ? attempt % 5 === 4 : attempt % 3 === 2
+    );
 
     const usedPrimeros = new Set<string>();
     const usedSegundos = new Set<string>();
 
-    if (attempt < 132) {
+    if (isEcocomedoresMode && attempt < 120) {
+      const firstPattern = ecoFirstPatterns[shift % ecoFirstPatterns.length];
+      const baseSecondTpl =
+        ecoSecondTemplates[
+          (shift + Math.floor(attempt / ecoFirstPatterns.length)) %
+            ecoSecondTemplates.length
+        ];
+      const secondPattern = rotate(baseSecondTpl, Math.floor(attempt / 12));
+
+      const fallbackP = preferVegFirst(
+        orderMainPool(ecoPrimerosBase, shift, secondaryMode)
+      );
+      const fallbackS = preferVegFirst(
+        orderMainPool(ecoSegundosBase, shift + 1, secondaryMode)
+      );
+
+      let prevPKey: string | null = null;
+      for (let i = 0; i < 5; i++) {
+        if (holidays[DAYS_OF_WEEK[i].id]) {
+          pList[i] = fallbackP[0];
+          continue;
+        }
+        const slot = firstPattern[i];
+        const rawPool =
+          ecoFirstPoolsRaw[slot].length > 0
+            ? ecoFirstPoolsRaw[slot]
+            : ecoPrimerosBase;
+        const orderedPool = preferVegFirst(
+          orderMainPool(rawPool, shift + i, secondaryMode)
+        );
+        const chosen =
+          orderedPool.find(
+            (r) =>
+              !usedPrimeros.has(r.id) &&
+              !isBoundaryMainConflict(i, 'Primero', r.id) &&
+              (classifyRecipeCarbBase(r, ingredientsMap) ?? r.mainGroup) !== prevPKey
+          ) ??
+          orderedPool.find((r) => !usedPrimeros.has(r.id)) ??
+          fallbackP.find((r) => !usedPrimeros.has(r.id)) ??
+          orderedPool[0] ??
+          fallbackP[0];
+        pList[i] = chosen;
+        usedPrimeros.add(chosen.id);
+        prevPKey = classifyRecipeCarbBase(chosen, ingredientsMap) ?? chosen.mainGroup;
+      }
+
+      // Alinear 2.º plato evitando conflicto mismo día con el 1.º (p. ej. no poner legumbre en 2.º si 1.º es legumbre)
+      const alignedSecondPattern = [...secondPattern];
+      for (let i = 0; i < 5; i++) {
+        if (holidays[DAYS_OF_WEEK[i].id]) continue;
+        const pProt = classifyRecipeProteinFamily(pList[i], ingredientsMap);
+        if (pProt === 'legumbre' && alignedSecondPattern[i] === 'legumbre') {
+          const swapIdx = alignedSecondPattern.findIndex(
+            (slot, idx) =>
+              idx !== i &&
+              !holidays[DAYS_OF_WEEK[idx].id] &&
+              slot !== 'legumbre' &&
+              classifyRecipeProteinFamily(pList[idx], ingredientsMap) !== 'legumbre'
+          );
+          if (swapIdx >= 0) {
+            const tmp = alignedSecondPattern[i];
+            alignedSecondPattern[i] = alignedSecondPattern[swapIdx];
+            alignedSecondPattern[swapIdx] = tmp;
+          }
+        }
+      }
+
+      let prevSGroup: NutritionalGroup | null = null;
+      for (let i = 0; i < 5; i++) {
+        if (holidays[DAYS_OF_WEEK[i].id]) {
+          sList[i] = fallbackS[0];
+          continue;
+        }
+        const slot = alignedSecondPattern[i];
+        const rawPool =
+          ecoSecondPoolsRaw[slot].length > 0
+            ? ecoSecondPoolsRaw[slot]
+            : ecoSegundosBase;
+        const orderedPool = preferVegFirst(
+          orderMainPool(rawPool, shift + i + 2, secondaryMode)
+        );
+        const dayPrimero = pList[i];
+
+        const chosen =
+          orderedPool.find(
+            (r) =>
+              !usedSegundos.has(r.id) &&
+              !hasSameDayConflict(dayPrimero, r) &&
+              (!prevSGroup || r.mainGroup !== prevSGroup) &&
+              !isBoundaryMainConflict(i, 'Segundo', r.id)
+          ) ??
+          orderedPool.find(
+            (r) =>
+              !usedSegundos.has(r.id) &&
+              !hasSameDayConflict(dayPrimero, r) &&
+              (!prevSGroup || r.mainGroup !== prevSGroup)
+          ) ??
+          orderedPool.find(
+            (r) => !usedSegundos.has(r.id) && !hasSameDayConflict(dayPrimero, r)
+          ) ??
+          fallbackS.find(
+            (r) =>
+              !usedSegundos.has(r.id) &&
+              !hasSameDayConflict(dayPrimero, r) &&
+              (!prevSGroup || r.mainGroup !== prevSGroup)
+          ) ??
+          orderedPool.find((r) => !usedSegundos.has(r.id)) ??
+          fallbackS.find((r) => !usedSegundos.has(r.id)) ??
+          orderedPool[0] ??
+          fallbackS[0];
+
+        sList[i] = chosen;
+        usedSegundos.add(chosen.id);
+        prevSGroup = chosen.mainGroup;
+      }
+    } else if (attempt < 132) {
       const ordLeg = orderMainPool(legumePrimerosRaw, shift, secondaryMode);
       const ordOtherP = orderMainPool(
         otherPrimerosRaw.length > 0 ? otherPrimerosRaw : primeros,

@@ -196,6 +196,10 @@ export type AuthOperationResult<T> =
 
 /** Interfaz mínima de supabase.auth para permitir pruebas unitarias limpias sin red. */
 export interface SupabaseAuthLike {
+  getUser?: () => Promise<{
+    data: { user: User | null };
+    error: { message: string } | null;
+  }>;
   getSession: () => Promise<{
     data: { session: Session | null };
     error: { message: string } | null;
@@ -800,11 +804,24 @@ class SupabaseAuthService {
     }
 
     try {
-      const { data, error } = await getAuthClient().getSession();
+      const authClient = getAuthClient();
+      if (typeof authClient.getUser === 'function') {
+        const { data: userData, error: userError } = await authClient.getUser();
+        if (!userError && userData.user) {
+          const mapped = mapSupabaseUser(userData.user, globalConfig);
+          if (mapped.active === false) {
+            await authClient.signOut();
+            return null;
+          }
+          return mapped;
+        }
+      }
+
+      const { data, error } = await authClient.getSession();
       if (!error && data.session?.user) {
         const mapped = mapSupabaseUser(data.session.user, globalConfig);
         if (mapped.active === false) {
-          await getAuthClient().signOut();
+          await authClient.signOut();
           return null;
         }
         return mapped;

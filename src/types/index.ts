@@ -285,6 +285,14 @@ export type RulePeriod = 'semanal' | 'mensual';
 
 export type SourcingMetric = 'local' | 'organic';
 
+export type NormativeProfileId = 'base' | 'ecocomedores_canarias';
+
+export type SeasonalWheelId = 'frio' | 'calor';
+
+export type RuleCourseScope = 'Primero' | 'Segundo' | 'Postre' | 'Ambos';
+
+export type CarbBaseType = 'pasta' | 'arroz' | 'papa' | 'batata';
+
 export type RuleKind =
   | 'group_frequency'
   | 'fish_frequency'
@@ -293,7 +301,11 @@ export type RuleKind =
   | 'no_consecutive_group'
   | 'max_average_cost'
   | 'sourcing_percentage'
-  | 'hygiene_guideline';
+  | 'hygiene_guideline'
+  | 'daily_vegetables'
+  | 'carb_base_frequency'
+  | 'processed_meat_limit'
+  | 'no_same_day_duplicate';
 
 export interface RegulatoryRule {
   id: string;
@@ -302,6 +314,9 @@ export interface RegulatoryRule {
   enabled: boolean;
   period: RulePeriod;
   kind: RuleKind;
+  courseScope?: RuleCourseScope;
+  carbBase?: CarbBaseType;
+  distinguishCarbBases?: boolean;
   targetGroups?: NutritionalGroup[];
   requiredSubGroup?: NutritionalGroup; // Ej: Pescado azul dentro de Pescado
   minSubGroupCount?: number;
@@ -352,6 +367,9 @@ export interface AnalyzedNormativeRuleDraft {
   description: string;
   period: RulePeriod;
   kind: RuleKind;
+  courseScope?: RuleCourseScope;
+  carbBase?: CarbBaseType;
+  distinguishCarbBases?: boolean;
   targetGroups?: NutritionalGroup[];
   requiredSubGroup?: NutritionalGroup;
   minSubGroupCount?: number;
@@ -557,6 +575,8 @@ export interface School {
   holidaysByDate: Record<string, HolidayEntry>;
   calendarConfig?: SchoolCalendarConfig;
   rules: RegulatoryRule[];
+  normativeProfileId?: NormativeProfileId;
+  seasonalWheel?: SeasonalWheelId;
   normativeDocuments?: NormativeDocumentRecord[];
   technicalSheetTemplate?: TechnicalSheetTemplate;
   menuTemplate?: SchoolMenuTemplate;
@@ -575,6 +595,7 @@ export interface AppStateData {
   sharedIngredients: Ingredient[];
   sharedRecipes: Recipe[];
   schools: School[];
+  deliveryNotesArchive?: ArchivedDeliveryNote[];
 }
 
 export interface AuthUser {

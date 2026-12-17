@@ -128,8 +128,19 @@ import {
   removeRecipeFromMenusByDate,
 } from './recipeDeletion';
 import {
+  ECOCOMEDORES_CANARIAS_PROFILE,
+  SEASONAL_WHEELS,
+  createEcocomedoresCanariasRules,
+  getSeasonalWheelCycleWeeks,
+  inferNormativeProfileIdFromRules,
+} from '../data/ecocomedoresProfile';
+import {
   analyzeRecentMenuHistory,
+  classifyRecipeCarbBase,
+  classifyRecipeProteinFamily,
   generateViableWeekMenu,
+  isProcessedMeatRecipe,
+  recipeHasNonStarchyVegetables,
   validateWeekMenu,
 } from './ruleEngine';
 import {
@@ -166,12 +177,18 @@ import {
   SupabaseUserDataClientLike,
   buildUserDataUpsertPayload,
   createDebouncedCloudSaver,
+  isCloudDataPopulated,
   loadCloudUserAppState,
   resolveUserDataEmail,
   resolveUserDataSchoolNames,
   saveCloudUserAppState,
   setSupabaseDbClientForTests,
 } from '../services/cloudStorageService';
+import {
+  isSupabaseConfigured,
+  resolveSupabaseEnvConfig,
+  setSupabaseEnvOverrideForTests,
+} from '../services/supabaseClient';
 import {
   SupabaseAppConfigClientLike,
   collectGlobalAuditEntries,
@@ -5169,6 +5186,743 @@ test('Anti-repetition Postres: rotates seasonal fruits and dairy naturally witho
     }
   }
 });
+
+function createEcocomedoresTestCatalog(): {
+  ingredients: typeof INITIAL_INGREDIENTS;
+  recipes: typeof INITIAL_RECIPES;
+} {
+  const extraIngredients = [
+    {
+      id: 'ing-batata-eco',
+      name: 'Batata amarilla de Canarias',
+      supplier: 'Cooperativa Agrícola Insular',
+      pricePerUnit: 1.6,
+      unit: 'kg' as const,
+      wastePercent: 15,
+      nutritionalGroup: 'Cereal/Patata' as const,
+      season: 'Otoño/Invierno' as const,
+      allergens: [],
+      isLocal: true,
+      isOrganic: true,
+    },
+    {
+      id: 'ing-salchicha-proc',
+      name: 'Salchicha frankfurt procesada',
+      supplier: 'Cárnicas Industriales',
+      pricePerUnit: 4.5,
+      unit: 'kg' as const,
+      wastePercent: 0,
+      nutritionalGroup: 'Carne roja' as const,
+      season: 'Todo el año' as const,
+      allergens: [],
+      isLocal: false,
+      isOrganic: false,
+    },
+  ];
+
+  const ingredients = [...INITIAL_INGREDIENTS, ...extraIngredients];
+  const baseGrams = { infantil: 50, primaria1: 70, primaria2: 85 };
+  const vegGrams = { infantil: 35, primaria1: 50, primaria2: 65 };
+  const oilGrams = { infantil: 6, primaria1: 8, primaria2: 10 };
+
+  const extraRecipes = [
+    {
+      id: 'rec-eco-papa-verduras',
+      name: 'Papas guisadas con verduras de temporada',
+      course: 'Primero' as const,
+      mainGroup: 'Cereal/Patata' as const,
+      technique: 'Guiso' as const,
+      ingredients: [
+        { ingredientId: 'ing-patata', grams: baseGrams },
+        { ingredientId: 'ing-zanahoria', grams: vegGrams },
+        { ingredientId: 'ing-calabacin', grams: vegGrams },
+        { ingredientId: 'ing-aove', grams: oilGrams },
+      ],
+      steps: 'Cocer papas con zanahoria y calabacín en AOVE.',
+      appccNotes: 'Servicio >= 65 °C.',
+    },
+    {
+      id: 'rec-eco-batata-crema',
+      name: 'Crema de batata y calabacín ecológico',
+      course: 'Primero' as const,
+      mainGroup: 'Cereal/Patata' as const,
+      technique: 'Guiso' as const,
+      ingredients: [
+        { ingredientId: 'ing-batata-eco', grams: baseGrams },
+        { ingredientId: 'ing-calabacin', grams: vegGrams },
+        { ingredientId: 'ing-zanahoria', grams: vegGrams },
+        { ingredientId: 'ing-aove', grams: oilGrams },
+      ],
+      steps: 'Cocer batata y calabacín y triturar con AOVE.',
+      appccNotes: 'Servicio >= 65 °C.',
+    },
+    {
+      id: 'rec-eco-garbanzos-segundo',
+      name: 'Hamburguesa casera de garbanzos con ensalada fresca',
+      course: 'Segundo' as const,
+      mainGroup: 'Legumbre' as const,
+      technique: 'Horno' as const,
+      ingredients: [
+        { ingredientId: 'ing-garbanzo', grams: baseGrams },
+        { ingredientId: 'ing-lechuga', grams: vegGrams },
+        { ingredientId: 'ing-zanahoria', grams: vegGrams },
+        { ingredientId: 'ing-aove', grams: oilGrams },
+      ],
+      steps: 'Hornear hamburguesas de garbanzo y servir con ensalada.',
+      appccNotes: 'Centro >= 75 °C.',
+    },
+    {
+      id: 'rec-eco-lentejas-segundo',
+      name: 'Albóndigas caseras de lentejas con verduras asadas',
+      course: 'Segundo' as const,
+      mainGroup: 'Legumbre' as const,
+      technique: 'Horno' as const,
+      ingredients: [
+        { ingredientId: 'ing-lenteja', grams: baseGrams },
+        { ingredientId: 'ing-calabacin', grams: vegGrams },
+        { ingredientId: 'ing-zanahoria', grams: vegGrams },
+        { ingredientId: 'ing-aove', grams: oilGrams },
+      ],
+      steps: 'Hornear albóndigas de lenteja y acompañar con verduras.',
+      appccNotes: 'Centro >= 75 °C.',
+    },
+    {
+      id: 'rec-eco-tortilla-espinacas',
+      name: 'Tortilla de espinacas al horno con ensalada verde',
+      course: 'Segundo' as const,
+      mainGroup: 'Huevo' as const,
+      technique: 'Horno' as const,
+      ingredients: [
+        { ingredientId: 'ing-huevo', grams: { infantil: 65, primaria1: 85, primaria2: 105 } },
+        { ingredientId: 'ing-espinaca', grams: vegGrams },
+        { ingredientId: 'ing-lechuga', grams: vegGrams },
+        { ingredientId: 'ing-aove', grams: oilGrams },
+      ],
+      steps: 'Cuajar huevo pasteurizado con espinacas al horno y servir con ensalada.',
+      appccNotes: 'Ovoproducto pasteurizado >= 75 °C.',
+    },
+    {
+      id: 'rec-eco-salchichas-proc',
+      name: 'Salchichas frankfurt a la plancha con tomate',
+      course: 'Segundo' as const,
+      mainGroup: 'Carne roja' as const,
+      technique: 'Plancha' as const,
+      ingredients: [
+        { ingredientId: 'ing-salchicha-proc', grams: baseGrams },
+        { ingredientId: 'ing-tomate-triturado', grams: vegGrams },
+      ],
+      steps: 'Plancha rápida.',
+      appccNotes: 'Control térmico.',
+    },
+  ];
+
+  return {
+    ingredients,
+    recipes: [...INITIAL_RECIPES, ...extraRecipes],
+  };
+}
+
+test('Ecocomedores de Canarias profile defines official name, seasonal wheels (4w Frío / 6w Calor), and complete Tabla Madre rules', () => {
+  assert.equal(
+    ECOCOMEDORES_CANARIAS_PROFILE.name,
+    'Ecocomedores de Canarias (Guía Canarias / Perseo / ALIPA)'
+  );
+  assert.equal(SEASONAL_WHEELS.frio.cycleWeeks, 4);
+  assert.equal(SEASONAL_WHEELS.calor.cycleWeeks, 6);
+  assert.equal(getSeasonalWheelCycleWeeks('frio'), 4);
+  assert.equal(getSeasonalWheelCycleWeeks('calor'), 6);
+
+  const ecoRules = createEcocomedoresCanariasRules(2.8);
+  assert.equal(inferNormativeProfileIdFromRules(ecoRules), 'ecocomedores_canarias');
+  assert.equal(inferNormativeProfileIdFromRules(INITIAL_RULES), 'base');
+
+  // Verificar presencia de todas las reglas clave de la Tabla Madre
+  assert.ok(ecoRules.some((r) => r.kind === 'daily_vegetables' && r.min === 5));
+  assert.ok(ecoRules.some((r) => r.kind === 'carb_base_frequency' && r.carbBase === 'pasta' && r.min === 1 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.kind === 'carb_base_frequency' && r.carbBase === 'arroz' && r.min === 1 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.kind === 'carb_base_frequency' && r.carbBase === 'papa' && r.min === 1 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.kind === 'carb_base_frequency' && r.carbBase === 'batata' && r.min === 1 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-legumbre-primero' && r.courseScope === 'Primero' && r.min === 1 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-legumbre-segundo' && r.courseScope === 'Segundo' && r.min === 1 && r.max === 2));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-legumbre-total' && r.courseScope === 'Ambos' && r.min === 2 && r.max === 3));
+  assert.ok(ecoRules.some((r) => r.kind === 'fish_frequency' && r.min === 1 && r.max === 2));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-huevo' && r.min === 1 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-carne-blanca' && r.min === 0 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-carne-roja' && r.min === 0 && r.max === 1));
+  assert.ok(ecoRules.some((r) => r.kind === 'processed_meat_limit' && r.max === 0));
+  assert.ok(ecoRules.some((r) => r.kind === 'no_same_day_duplicate'));
+  assert.ok(ecoRules.some((r) => r.id === 'rule-eco-aove' && r.kind === 'hygiene_guideline'));
+  assert.equal(
+    ecoRules.find((r) => r.kind === 'max_average_cost')?.maxCostEuro,
+    2.8
+  );
+});
+
+test('Ecocomedores dish classifiers distinguish carb bases, non-starchy vegetables, proteins, and processed meats', () => {
+  const { ingredients, recipes } = createEcocomedoresTestCatalog();
+  const ingMap = new Map(ingredients.map((i) => [i.id, i]));
+  const recMap = new Map(recipes.map((r) => [r.id, r]));
+
+  assert.equal(classifyRecipeCarbBase(recMap.get('rec-macarrones')!, ingMap), 'pasta');
+  assert.equal(classifyRecipeCarbBase(recMap.get('rec-arroz-verduras')!, ingMap), 'arroz');
+  assert.equal(classifyRecipeCarbBase(recMap.get('rec-eco-papa-verduras')!, ingMap), 'papa');
+  assert.equal(classifyRecipeCarbBase(recMap.get('rec-eco-batata-crema')!, ingMap), 'batata');
+  // Legumbre con patata no debe contarse como base de papa
+  assert.equal(classifyRecipeCarbBase(recMap.get('rec-lentejas')!, ingMap), null);
+
+  // Salmón con patata panadera solo lleva 20g de cebolla -> no cuenta como aporte vegetal no feculento
+  assert.equal(recipeHasNonStarchyVegetables(recMap.get('rec-salmon-horno')!, ingMap), false);
+  // Merluza al horno con verduras asadas sí lleva calabacín + zanahoria -> cumple
+  assert.equal(recipeHasNonStarchyVegetables(recMap.get('rec-merluza-horno')!, ingMap), true);
+
+  assert.equal(classifyRecipeProteinFamily(recMap.get('rec-eco-garbanzos-segundo')!, ingMap), 'legumbre');
+  assert.equal(classifyRecipeProteinFamily(recMap.get('rec-merluza-horno')!, ingMap), 'pescado');
+  assert.equal(classifyRecipeProteinFamily(recMap.get('rec-eco-tortilla-espinacas')!, ingMap), 'huevo');
+
+  assert.equal(isProcessedMeatRecipe(recMap.get('rec-eco-salchichas-proc')!, ingMap), true);
+  assert.equal(isProcessedMeatRecipe(recMap.get('rec-pollo-plancha')!, ingMap), false);
+});
+
+test('validateWeekMenu with Ecocomedores de Canarias passes a compliant Tabla Madre week and flags daily veg, red meat, processed meat, carb, and same-day duplicate violations', () => {
+  const { ingredients, recipes } = createEcocomedoresTestCatalog();
+  const ecoRules = createEcocomedoresCanariasRules(4.0);
+
+  // Semana 100% conforme a la Tabla Madre de Ecocomedores de Canarias
+  const compliantWeek = {
+    weekIndex: 0,
+    label: 'Semana Ecocomedores Conforme',
+    days: {
+      lunes: {
+        primeroId: 'rec-lentejas', // Legumbre 1.º + verduras
+        segundoId: 'rec-caballa-plancha', // Pescado azul + ensalada
+        postreId: 'rec-manzana',
+      },
+      martes: {
+        primeroId: 'rec-macarrones', // Pasta + tomate natural
+        segundoId: 'rec-eco-garbanzos-segundo', // Legumbre 2.º + ensalada
+        postreId: 'rec-platano',
+      },
+      miercoles: {
+        primeroId: 'rec-eco-papa-verduras', // Papa + verduras
+        segundoId: 'rec-eco-tortilla-espinacas', // Huevo + espinacas y ensalada (sin repetir papa)
+        postreId: 'rec-yogur',
+      },
+      jueves: {
+        primeroId: 'rec-arroz-verduras', // Arroz + verduras
+        segundoId: 'rec-merluza-horno', // Pescado blanco + verduras asadas
+        postreId: 'rec-naranja',
+      },
+      viernes: {
+        primeroId: 'rec-eco-batata-crema', // Batata + calabacín/zanahoria
+        segundoId: 'rec-pollo-plancha', // Carne blanca + zanahoria/lechuga
+        postreId: 'rec-manzana',
+      },
+    },
+  };
+
+  const ok = validateWeekMenu(compliantWeek, recipes, ingredients, ecoRules, DEFAULT_SCHOOL.diners);
+  assert.equal(
+    ok.isFullyCompliant,
+    true,
+    `Expected Ecocomedores compliant week, failed: ${ok.evaluations
+      .filter((e) => e.status === 'fail')
+      .map((e) => `${e.rule.id}: ${e.message}`)
+      .join(' | ')}`
+  );
+
+  // Semana con múltiples incumplimientos críticos:
+  // - Lunes: repite Legumbre en 1.º y 2.º
+  // - Martes: falta verdura en 2.º (salmón con patata panadera)
+  // - Miércoles: repite Papa en 1.º y 2.º (papas + tortilla de patata)
+  // - Jueves y Viernes: carne roja (2/sem > máx 1) + carne procesada (salchichas frankfurt) + falta batata
+  const brokenWeek = {
+    weekIndex: 1,
+    label: 'Semana con alertas Ecocomedores',
+    days: {
+      lunes: {
+        primeroId: 'rec-lentejas',
+        segundoId: 'rec-eco-garbanzos-segundo',
+        postreId: 'rec-manzana',
+      },
+      martes: {
+        primeroId: 'rec-macarrones',
+        segundoId: 'rec-salmon-horno',
+        postreId: 'rec-platano',
+      },
+      miercoles: {
+        primeroId: 'rec-eco-papa-verduras',
+        segundoId: 'rec-tortilla-patata',
+        postreId: 'rec-yogur',
+      },
+      jueves: {
+        primeroId: 'rec-arroz-verduras',
+        segundoId: 'rec-ternera-guisada',
+        postreId: 'rec-naranja',
+      },
+      viernes: {
+        primeroId: 'rec-arroz-verduras', // Falta batata y excede arroz
+        segundoId: 'rec-eco-salchichas-proc', // Carne roja #2 + procesada
+        postreId: 'rec-manzana',
+      },
+    },
+  };
+
+  const bad = validateWeekMenu(brokenWeek, recipes, ingredients, ecoRules, DEFAULT_SCHOOL.diners);
+  assert.equal(bad.isFullyCompliant, false);
+
+  const vegEval = bad.evaluations.find((e) => e.rule.kind === 'daily_vegetables');
+  assert.equal(vegEval?.status, 'fail');
+  assert.ok(vegEval?.failingDays.includes('martes'));
+
+  const sameDayEval = bad.evaluations.find((e) => e.rule.kind === 'no_same_day_duplicate');
+  assert.equal(sameDayEval?.status, 'fail');
+  assert.ok(sameDayEval?.failingDays.includes('lunes'));
+  assert.ok(sameDayEval?.failingDays.includes('miercoles'));
+
+  const redMeatEval = bad.evaluations.find((e) => e.rule.id === 'rule-eco-carne-roja');
+  assert.equal(redMeatEval?.status, 'fail');
+
+  const processedEval = bad.evaluations.find((e) => e.rule.kind === 'processed_meat_limit');
+  assert.equal(processedEval?.status, 'fail');
+  assert.ok(processedEval?.failingDays.includes('viernes'));
+
+  const batataEval = bad.evaluations.find((e) => e.rule.id === 'rule-eco-batata-primero');
+  assert.equal(batataEval?.status, 'fail');
+});
+
+test('generateViableWeekMenu produces a 100% compliant menu under Ecocomedores de Canarias profile and respects seasonal wheel cycleWeeks', () => {
+  const { ingredients, recipes } = createEcocomedoresTestCatalog();
+  const ecoRules = createEcocomedoresCanariasRules(4.0);
+
+  const generated = generateViableWeekMenu(
+    0,
+    'Semana Ecocomedores Generada',
+    recipes,
+    ingredients,
+    ecoRules,
+    DEFAULT_SCHOOL.diners,
+    0,
+    undefined,
+    {
+      menusByDate: {},
+      targetMondayKey: '2026-11-16',
+      cycleWeeks: getSeasonalWheelCycleWeeks('frio'),
+    }
+  );
+
+  const validation = validateWeekMenu(
+    generated.week,
+    recipes,
+    ingredients,
+    ecoRules,
+    DEFAULT_SCHOOL.diners
+  );
+
+  assert.equal(
+    generated.compliant,
+    true,
+    `Expected Ecocomedores auto-generation to be 100% compliant, failed: ${validation.evaluations
+      .filter((e) => e.status === 'fail')
+      .map((e) => `${e.rule.id}: ${e.message}`)
+      .join(' | ')}`
+  );
+  assert.equal(validation.failedCount, 0);
+
+  // Verificar que Rueda de Frío (4 semanas = 28 días) vs Rueda de Calor (6 semanas = 42 días) ajusta la ventana de ciclo
+  const menus5WeeksAgo = {
+    '2026-10-12': {
+      primeroId: 'rec-lentejas',
+      segundoId: 'rec-pollo-plancha',
+      postreId: 'rec-manzana',
+    },
+  };
+  const frioHistory = analyzeRecentMenuHistory({
+    menusByDate: menus5WeeksAgo,
+    targetMondayKey: '2026-11-16', // 35 días después (> 28 días de Rueda de Frío, <= 42 días de Rueda de Calor)
+    cycleWeeks: 4,
+  });
+  const calorHistory = analyzeRecentMenuHistory({
+    menusByDate: menus5WeeksAgo,
+    targetMondayKey: '2026-11-16',
+    cycleWeeks: 6,
+  });
+
+  assert.equal(frioHistory.servedInLast6Weeks.has('rec-lentejas'), false);
+  assert.equal(calorHistory.servedInLast6Weeks.has('rec-lentejas'), true);
+});
+
+// ============================================================================
+// Pruebas de sincronización robusta con Supabase (`public.user_data`)
+// ============================================================================
+
+test('resolveSupabaseEnvConfig & isSupabaseConfigured never force local mode when VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY exist', () => {
+  try {
+    const valid = resolveSupabaseEnvConfig({
+      url: '  https://myproject.supabase.co  ',
+      anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.real-anon-key',
+    });
+    assert.equal(valid.isConfigured, true);
+    assert.equal(valid.url, 'https://myproject.supabase.co');
+    assert.equal(
+      valid.anonKey,
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.real-anon-key'
+    );
+
+    setSupabaseEnvOverrideForTests({
+      url: 'https://ceplus-prod.supabase.co',
+      anonKey: 'sb_publishable_real_anon_key_123456',
+    });
+    assert.equal(isSupabaseConfigured(), true);
+
+    // Placeholders o cadenas vacías no deben activar Supabase falso
+    setSupabaseEnvOverrideForTests({
+      url: 'https://your-project-ref.supabase.co',
+      anonKey: 'your-supabase-anon-public-key',
+    });
+    assert.equal(isSupabaseConfigured(), false);
+
+    setSupabaseEnvOverrideForTests({ url: '', anonKey: '' });
+    assert.equal(isSupabaseConfigured(), false);
+  } finally {
+    setSupabaseEnvOverrideForTests(null);
+  }
+});
+
+test('cloudStorageService enforces active supabase.auth.getUser() session before reading or writing public.user_data', async () => {
+  const mem = createMemoryStorage();
+  let dbCalls = 0;
+  let activeAuthUser: { id: string; email?: string | null } | null = null;
+  let authError: { message: string } | null = null;
+
+  const mockDb: SupabaseUserDataClientLike = {
+    auth: {
+      async getUser() {
+        return { data: { user: activeAuthUser }, error: authError };
+      },
+    },
+    from() {
+      dbCalls += 1;
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                async single() {
+                  return {
+                    data: null,
+                    error: { code: 'PGRST116', message: '0 rows' },
+                  };
+                },
+              };
+            },
+          };
+        },
+        async upsert() {
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  const user = {
+    id: 'uuid-session-check',
+    fullName: 'CEIP Tincer',
+    email: 'ceiptincer@ceplus.app',
+    role: 'user' as const,
+    verified: true,
+    createdAt: new Date().toISOString(),
+    initialSchoolName: 'CEIP Tincer',
+  };
+
+  const originalConsoleError = console.error;
+  const loggedErrors: unknown[][] = [];
+  console.error = (...args: unknown[]) => {
+    loggedErrors.push(args);
+  };
+
+  setSupabaseDbClientForTests(mockDb);
+  try {
+    // 1. Sin sesión activa en Supabase -> bloquea lectura/escritura, registra console.error y devuelve error visible
+    activeAuthUser = null;
+    const loadNoSession = await loadCloudUserAppState(user, mem);
+    assert.equal(dbCalls, 0);
+    assert.equal(loadNoSession.source, 'cache');
+    assert.ok(loadNoSession.error && loadNoSession.error.length > 0);
+    assert.ok(loggedErrors.length >= 1);
+
+    const saveNoSession = await saveCloudUserAppState(
+      user.id,
+      loadNoSession.state,
+      mem,
+      { userEmail: user.email }
+    );
+    assert.equal(saveNoSession.ok, false);
+    assert.ok(saveNoSession.error && saveNoSession.error.length > 0);
+    assert.equal(dbCalls, 0);
+
+    // 2. Sesión activa con otro user_id -> bloquea escritura cruzada
+    activeAuthUser = { id: 'uuid-other-user', email: 'otro@centro.es' };
+    const saveMismatch = await saveCloudUserAppState(
+      user.id,
+      loadNoSession.state,
+      mem,
+      { userEmail: user.email }
+    );
+    assert.equal(saveMismatch.ok, false);
+    assert.equal(dbCalls, 0);
+
+    // 3. Sesión activa válida -> permite leer y escribir en public.user_data
+    activeAuthUser = { id: user.id, email: user.email };
+    const saveOk = await saveCloudUserAppState(
+      user.id,
+      loadNoSession.state,
+      mem,
+      { userEmail: user.email }
+    );
+    assert.equal(saveOk.ok, true);
+    assert.equal(dbCalls, 1);
+  } finally {
+    console.error = originalConsoleError;
+    setSupabaseDbClientForTests(null);
+  }
+});
+
+test('cloudStorageService enforces cloud-first precedence over stale localStorage AND auto-migrates local data (including deliveryNotesArchive) when cloud row is missing or empty', async () => {
+  const mem = createMemoryStorage();
+  const cloudRows = new Map<string, unknown>();
+  const upserts: Array<{
+    values: Record<string, unknown>;
+    options?: { onConflict?: string };
+  }> = [];
+
+  const tincerUser = {
+    id: 'uuid-tincer-cloud-99',
+    fullName: 'CEIP Tincer',
+    email: 'ceiptincer@ceplus.app',
+    role: 'user' as const,
+    verified: true,
+    createdAt: new Date().toISOString(),
+    initialSchoolName: 'CEIP Tincer',
+  };
+
+  const mockDb: SupabaseUserDataClientLike = {
+    auth: {
+      async getUser() {
+        return {
+          data: { user: { id: tincerUser.id, email: tincerUser.email } },
+          error: null,
+        };
+      },
+    },
+    from(table) {
+      assert.equal(table, 'user_data');
+      return {
+        select(cols) {
+          assert.equal(cols, 'data');
+          return {
+            eq(col, val) {
+              assert.equal(col, 'user_id');
+              return {
+                async single() {
+                  if (!cloudRows.has(val)) {
+                    return {
+                      data: null,
+                      error: { code: 'PGRST116', message: '0 rows' },
+                    };
+                  }
+                  return {
+                    data: { user_id: val, data: cloudRows.get(val) },
+                    error: null,
+                  };
+                },
+              };
+            },
+          };
+        },
+        async upsert(values, options) {
+          upserts.push({
+            values: values as unknown as Record<string, unknown>,
+            options,
+          });
+          cloudRows.set(values.user_id, values.data);
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  assert.equal(isCloudDataPopulated(null), false);
+  assert.equal(isCloudDataPopulated({}), false);
+
+  setSupabaseDbClientForTests(mockDb);
+  try {
+    // 1. Escenario migración automática: el navegador ya tiene datos locales previos (y albaranes)
+    //    pero la fila en Supabase está vacía `{}`. Debe subirlos automáticamente con upsert.
+    const localState = createEmptyUserState(tincerUser);
+    const localNote = buildArchivedDeliveryNote({
+      schoolId: localState.schools[0].id,
+      schoolName: localState.schools[0].name,
+      note: {
+        supplierName: 'Frutas Canarias SL',
+        documentDate: '2026-10-14',
+        documentNumber: 'ALB-2026-88',
+        items: [
+          {
+            id: 'it-1',
+            productName: 'Plátano de Canarias',
+            quantity: 20,
+            unit: 'kg',
+            unitPrice: 1.8,
+            vatPercent: 0,
+            totalAmount: 36,
+          },
+        ],
+      },
+      createdIngredientsCount: 1,
+      updatedIngredientsCount: 0,
+    });
+    const populatedLocal = {
+      ...localState,
+      sharedIngredients: [INITIAL_INGREDIENTS[0]],
+      deliveryNotesArchive: [localNote],
+    };
+    saveUserAppState(tincerUser.id, populatedLocal, mem);
+    cloudRows.set(tincerUser.id, {}); // Fila vacía en Supabase
+
+    const migrated = await loadCloudUserAppState(tincerUser, mem);
+    assert.equal(migrated.source, 'migrated');
+    assert.equal(migrated.error, undefined);
+    assert.equal(migrated.state.sharedIngredients.length, 1);
+    assert.equal(migrated.state.deliveryNotesArchive?.length, 1);
+    assert.equal(upserts.length, 1);
+    assert.equal(upserts[0].options?.onConflict, 'user_id');
+    assert.equal(upserts[0].values.user_id, tincerUser.id);
+    assert.equal(upserts[0].values.usuario_email, 'ceiptincer@ceplus.app');
+    assert.equal(upserts[0].values.nombre_centro, 'CEIP Tincer');
+
+    // 2. Escenario nube manda siempre sobre localStorage:
+    //    Otro dispositivo guarda 2 ingredientes nuevos en Supabase mientras localStorage tiene caché antigua.
+    const newerCloudState = {
+      ...migrated.state,
+      sharedIngredients: [
+        INITIAL_INGREDIENTS[0],
+        INITIAL_INGREDIENTS[1],
+        INITIAL_INGREDIENTS[2],
+      ],
+    };
+    cloudRows.set(tincerUser.id, newerCloudState);
+
+    const fromCloud = await loadCloudUserAppState(tincerUser, mem);
+    assert.equal(fromCloud.source, 'cloud');
+    assert.equal(fromCloud.state.sharedIngredients.length, 3);
+    assert.equal(fromCloud.state.deliveryNotesArchive?.length, 1);
+
+    // La caché secundaria de localStorage debe haber quedado actualizada con la nube
+    const refreshedCache = loadUserAppState(tincerUser, mem);
+    assert.equal(refreshedCache.sharedIngredients.length, 3);
+    assert.equal(refreshedCache.deliveryNotesArchive?.length, 1);
+  } finally {
+    setSupabaseDbClientForTests(null);
+  }
+});
+
+test('cloudStorageService never silences Supabase errors: logs console.error, notifies UI callback, and supports retryLastFailed', async () => {
+  const mem = createMemoryStorage();
+  let shouldFailUpsert = true;
+
+  const user = {
+    id: 'uuid-error-test',
+    fullName: 'CEIP Prueba Error',
+    email: 'error@ceplus.app',
+    role: 'user' as const,
+    verified: true,
+    createdAt: new Date().toISOString(),
+    initialSchoolName: 'CEIP Prueba Error',
+  };
+
+  const mockDb: SupabaseUserDataClientLike = {
+    auth: {
+      async getUser() {
+        return { data: { user: { id: user.id, email: user.email } }, error: null };
+      },
+    },
+    from() {
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                async single() {
+                  return {
+                    data: null,
+                    error: {
+                      code: '42501',
+                      message: 'new row violates row-level security policy',
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+        async upsert() {
+          if (shouldFailUpsert) {
+            return {
+              error: {
+                code: '42501',
+                message: 'permission denied for table user_data',
+              },
+            };
+          }
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  const originalConsoleError = console.error;
+  const loggedErrors: unknown[][] = [];
+  console.error = (...args: unknown[]) => {
+    loggedErrors.push(args);
+  };
+
+  setSupabaseDbClientForTests(mockDb);
+  try {
+    // 1. Error en select -> console.error + error propagado
+    const loadRes = await loadCloudUserAppState(user, mem);
+    assert.equal(loadRes.source, 'cache');
+    assert.equal(loadRes.error, 'new row violates row-level security policy');
+    assert.ok(loggedErrors.length >= 1);
+
+    // 2. Error en upsert debounced -> callback onSyncResult recibe el error exacto y permite reintentar
+    const syncEvents: Array<{ ok: boolean; error?: string }> = [];
+    const debouncer = createDebouncedCloudSaver(
+      15,
+      (uid, st, meta) => saveCloudUserAppState(uid, st, mem, meta),
+      mem,
+      (result) => syncEvents.push(result)
+    );
+
+    debouncer.schedule(user.id, loadRes.state, { userEmail: user.email });
+    await debouncer.flush();
+
+    assert.equal(syncEvents.length, 1);
+    assert.equal(syncEvents[0].ok, false);
+    assert.equal(syncEvents[0].error, 'permission denied for table user_data');
+
+    // 3. Reintentar una vez resuelto el error -> ok: true limpia el aviso
+    shouldFailUpsert = false;
+    const retryRes = await debouncer.retryLastFailed();
+    assert.equal(retryRes?.ok, true);
+    assert.equal(syncEvents.length, 2);
+    assert.equal(syncEvents[1].ok, true);
+  } finally {
+    console.error = originalConsoleError;
+    setSupabaseDbClientForTests(null);
+  }
+});
+
+
 
 
 

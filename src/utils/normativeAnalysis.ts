@@ -146,6 +146,8 @@ export function formatRuleTargetSummary(
     RegulatoryRule,
     | 'kind'
     | 'period'
+    | 'courseScope'
+    | 'carbBase'
     | 'min'
     | 'max'
     | 'maxCostEuro'
@@ -172,6 +174,28 @@ export function formatRuleTargetSummary(
       return `Coste medio máx. ${formatEuro(rule.maxCostEuro ?? 2.5)}/plaza`;
     case 'no_consecutive_group':
       return 'Sin repetir grupo principal en días seguidos';
+    case 'no_same_day_duplicate':
+      return 'Sin duplicar grupo proteico ni hidrato entre 1.º y 2.º plato';
+    case 'daily_vegetables':
+      return 'Verduras diarias en 1.º y 2.º plato (5 días/sem)';
+    case 'processed_meat_limit':
+      return `Carnes procesadas / ultraprocesados: máx. ${rule.max ?? 0}${periodSuffix}`;
+    case 'carb_base_frequency': {
+      const carbNames: Record<string, string> = {
+        pasta: 'Pasta',
+        arroz: 'Arroz',
+        papa: 'Papa',
+        batata: 'Batata',
+      };
+      const label = carbNames[rule.carbBase ?? 'pasta'] ?? 'Hidrato';
+      if (rule.min !== undefined && rule.max !== undefined && rule.min === rule.max) {
+        return `${label} (1.º): ${rule.min}${periodSuffix}`;
+      }
+      if (rule.min !== undefined && rule.max !== undefined) {
+        return `${label} (1.º): ${rule.min}–${rule.max}${periodSuffix}`;
+      }
+      return `${label} (1.º): 1${periodSuffix}`;
+    }
     case 'hygiene_guideline':
       return rule.guidelineNotes?.trim() || 'Directriz higiénico-sanitaria / APPCC';
     case 'fish_frequency': {
@@ -203,16 +227,26 @@ export function formatRuleTargetSummary(
     case 'group_frequency':
     case 'dessert_group_frequency': {
       const groups = (rule.targetGroups ?? []).join(' / ') || 'Grupo nutricional';
+      const scopeTag =
+        rule.courseScope === 'Primero'
+          ? ' (1.º)'
+          : rule.courseScope === 'Segundo'
+            ? ' (2.º)'
+            : rule.courseScope === 'Ambos'
+              ? ' (1.º + 2.º)'
+              : '';
       if (rule.min !== undefined && rule.max !== undefined) {
-        return `${groups}: ${rule.min}–${rule.max}${periodSuffix}`;
+        return rule.min === rule.max
+          ? `${groups}${scopeTag}: ${rule.min}${periodSuffix}`
+          : `${groups}${scopeTag}: ${rule.min}–${rule.max}${periodSuffix}`;
       }
       if (rule.min !== undefined) {
-        return `${groups}: mín. ${rule.min}${periodSuffix}`;
+        return `${groups}${scopeTag}: mín. ${rule.min}${periodSuffix}`;
       }
       if (rule.max !== undefined) {
-        return `${groups}: máx. ${rule.max}${periodSuffix}`;
+        return `${groups}${scopeTag}: máx. ${rule.max}${periodSuffix}`;
       }
-      return groups;
+      return `${groups}${scopeTag}`;
     }
   }
 }

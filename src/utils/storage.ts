@@ -9,6 +9,7 @@ import {
 } from '../data/seedData';
 import {
   AppStateData,
+  ArchivedDeliveryNote,
   AuditLogEntry,
   AuthUser,
   DAYS_OF_WEEK,
@@ -198,6 +199,15 @@ export function migrateLegacyState(
           Array.isArray(s.rules) && s.rules.length > 0
             ? s.rules
             : structuredClone(INITIAL_RULES),
+        normativeProfileId:
+          s.normativeProfileId === 'ecocomedores_canarias' ||
+          s.normativeProfileId === 'base'
+            ? s.normativeProfileId
+            : undefined,
+        seasonalWheel:
+          s.seasonalWheel === 'frio' || s.seasonalWheel === 'calor'
+            ? s.seasonalWheel
+            : undefined,
         normativeDocuments: Array.isArray(s.normativeDocuments)
           ? s.normativeDocuments
           : [],
@@ -432,6 +442,7 @@ export function createEmptyUserState(
           auditLogs: [],
         },
       ],
+      deliveryNotesArchive: [],
     };
   }
 
@@ -442,6 +453,7 @@ export function createEmptyUserState(
     sharedIngredients: [],
     sharedRecipes: [],
     schools: [],
+    deliveryNotesArchive: [],
   };
 }
 
@@ -485,6 +497,15 @@ export function normalizeIsolatedUserState(
       Array.isArray(s.rules) && s.rules.length > 0
         ? s.rules
         : structuredClone(INITIAL_RULES),
+    normativeProfileId:
+      s.normativeProfileId === 'ecocomedores_canarias' ||
+      s.normativeProfileId === 'base'
+        ? s.normativeProfileId
+        : undefined,
+    seasonalWheel:
+      s.seasonalWheel === 'frio' || s.seasonalWheel === 'calor'
+        ? s.seasonalWheel
+        : undefined,
     normativeDocuments: Array.isArray(s.normativeDocuments)
       ? s.normativeDocuments
       : [],
@@ -531,6 +552,19 @@ export function normalizeIsolatedUserState(
     (s) => s.id === candidate.activeSchoolId
   );
 
+  const normalizedDeliveryNotes: ArchivedDeliveryNote[] | undefined = Array.isArray(
+    candidate.deliveryNotesArchive
+  )
+    ? candidate.deliveryNotesArchive.filter(
+        (entry): entry is ArchivedDeliveryNote =>
+          Boolean(entry) &&
+          typeof entry === 'object' &&
+          typeof entry.id === 'string' &&
+          typeof entry.schoolId === 'string' &&
+          Array.isArray(entry.items)
+      )
+    : undefined;
+
   return {
     version: 3,
     activeSchoolId: activeExists
@@ -544,11 +578,15 @@ export function normalizeIsolatedUserState(
       ? candidate.sharedRecipes
       : [],
     schools: normalizedSchools,
+    ...(normalizedDeliveryNotes !== undefined
+      ? { deliveryNotesArchive: normalizedDeliveryNotes }
+      : {}),
   };
 }
 
 /** Determina si la cuenta del usuario está en blanco para mostrar el asistente de bienvenida. */
 export function isWorkspaceEmpty(state: AppStateData): boolean {
+  if ((state.deliveryNotesArchive?.length ?? 0) > 0) return false;
   if (state.schools.length === 0) return true;
   const hasSharedData =
     state.sharedIngredients.length > 0 || state.sharedRecipes.length > 0;

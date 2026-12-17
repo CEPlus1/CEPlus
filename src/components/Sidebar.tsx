@@ -2,12 +2,15 @@ import {
   BookOpen,
   Building2,
   CalendarDays,
+  Cloud,
+  CloudOff,
   KeyRound,
   Library,
   Lock,
   LogOut,
   Package,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings,
   Shield,
@@ -34,6 +37,10 @@ interface SidebarProps {
   authUser: AuthUser;
   branding?: GlobalBrandingConfig;
   isForeignSupportMode?: boolean;
+  cloudSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error' | 'local';
+  lastSyncedAt?: string | null;
+  cloudSyncError?: string | null;
+  onManualCloudSync?: () => void;
   onLogout: () => void;
   counts: {
     schools: number;
@@ -76,6 +83,10 @@ export function Sidebar({
   authUser,
   branding,
   isForeignSupportMode = false,
+  cloudSyncStatus = 'idle',
+  lastSyncedAt = null,
+  cloudSyncError = null,
+  onManualCloudSync,
   onLogout,
   counts,
 }: SidebarProps) {
@@ -461,8 +472,83 @@ export function Sidebar({
         )}
       </nav>
 
-      {/* Usuario autenticado y cierre de sesión */}
+      {/* Usuario autenticado, sincronización manual y cierre de sesión */}
       <div className="border-t border-slate-200 p-4 space-y-2.5 bg-slate-50/50">
+        {onManualCloudSync && (
+          <div
+            data-testid="sidebar-cloud-sync-box"
+            className={`rounded-md border px-2.5 py-2 space-y-1.5 text-[11px] ${
+              cloudSyncStatus === 'error'
+                ? 'border-rose-200 bg-rose-50/70 text-rose-800'
+                : 'border-slate-200 bg-white text-slate-600'
+            }`}
+            title={
+              cloudSyncStatus === 'error' && cloudSyncError
+                ? `Error al sincronizar: ${cloudSyncError}`
+                : lastSyncedAt
+                  ? `Última sincronización: ${new Date(lastSyncedAt).toLocaleTimeString('es-ES')}`
+                  : 'Sincronización con Supabase (public.user_data)'
+            }
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                {cloudSyncStatus === 'syncing' ? (
+                  <RefreshCw
+                    className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-700"
+                    aria-hidden="true"
+                  />
+                ) : cloudSyncStatus === 'error' ? (
+                  <CloudOff
+                    className="h-3.5 w-3.5 shrink-0 text-rose-600"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Cloud
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      cloudSyncStatus === 'synced'
+                        ? 'text-emerald-700'
+                        : 'text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="truncate" data-testid="sidebar-cloud-sync-status">
+                  {cloudSyncStatus === 'syncing'
+                    ? 'Sincronizando...'
+                    : cloudSyncStatus === 'error'
+                      ? 'Error al guardar'
+                      : cloudSyncStatus === 'local'
+                        ? 'Guardado local'
+                        : 'Guardado en la nube'}
+                </span>
+              </span>
+              {lastSyncedAt && cloudSyncStatus !== 'syncing' && (
+                <span className="shrink-0 font-mono text-[10px] tabular-nums text-slate-400">
+                  {new Date(lastSyncedAt).toLocaleTimeString('es-ES', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="sidebar-sync-now-btn"
+              onClick={onManualCloudSync}
+              disabled={cloudSyncStatus === 'syncing'}
+              className="flex w-full items-center justify-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-emerald-900 transition-colors hover:border-emerald-300 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${cloudSyncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {cloudSyncStatus === 'syncing'
+                ? 'Sincronizando...'
+                : 'Sincronizar ahora'}
+            </button>
+          </div>
+        )}
+
         <div
           data-testid="sidebar-user-card"
           className="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-2.5 py-2"
